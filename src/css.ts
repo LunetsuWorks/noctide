@@ -1,0 +1,257 @@
+import type { Prop, Props, StyleTarget } from './types.js';
+
+const FILTERS = ['blur', 'brightness', 'contrast', 'saturate', 'grayscale', 'sepia'];
+
+/** CSS property written for each native prop. */
+export function cssName(prop: Prop): string {
+  if (prop.startsWith('--')) return prop;
+  if (prop === 'x' || prop === 'y') return 'translate';
+  if (prop.startsWith('scale')) return 'scale';
+  return FILTERS.includes(prop) ? 'filter' : prop;
+}
+
+export const toKebab = (key: string): string => key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+
+const LEN = /^(-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)([a-z%]*)$/;
+const UNITS = new Set([
+  'px',
+  '%',
+  'em',
+  'rem',
+  'vw',
+  'vh',
+  'vmin',
+  'vmax',
+  'svw',
+  'svh',
+  'lvw',
+  'lvh',
+  'dvw',
+  'dvh',
+  'ch',
+  'ex',
+  'pt',
+  'pc',
+  'cm',
+  'mm',
+  'in',
+  'deg',
+  'rad',
+  'turn',
+  's',
+  'ms',
+]);
+export const knownUnit = (u: string): boolean => UNITS.has(u);
+
+/** [r, g, b] in 0..255, alpha in 0..1. */
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+function hslToRgb(h: number, s: number, l: number): number[] {
+  const a = s * Math.min(l, 1 - l);
+  const f = (n: number) => {
+    const k = (n + h / 30) % 12;
+    return (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))) * 255;
+  };
+  return [f(0), f(8), f(4)];
+}
+
+function canvasColor(text: string): string | null {
+  if (typeof document === 'undefined') return null;
+  const ctx = document.createElement('canvas').getContext('2d');
+  if (!ctx) return null;
+  // Canvas ignores invalid colors, so probe from two different starting values.
+  ctx.fillStyle = '#010203';
+  ctx.fillStyle = text;
+  const a = ctx.fillStyle;
+  ctx.fillStyle = '#040506';
+  ctx.fillStyle = text;
+  const b = ctx.fillStyle;
+  return a === b ? a : null;
+}
+
+/** Hex, rgb(), hsl(), color(srgb ...), transparent and, in browsers, named colors. */
+export function parseColor(text: string, probe = true): number[] | null {
+  const t = text.trim().toLowerCase();
+  if (t === 'transparent') return [0, 0, 0, 0];
+  const hex = /^#([0-9a-f]+)$/.exec(t);
+  if (hex) {
+    let h = hex[1]!;
+    if (h.length === 3 || h.length === 4) h = [...h].map((c) => c + c).join('');
+    if (h.length !== 6 && h.length !== 8) return null;
+    const v = (i: number) => parseInt(h.slice(i, i + 2), 16);
+    return [v(0), v(2), v(4), h.length === 8 ? v(6) / 255 : 1];
+  }
+  const fn = /^(rgba?|hsla?|color)\((.*)\)$/.exec(t);
+  if (fn) {
+    const parts = fn[2]!.split(/[\s,/]+/).filter(Boolean);
+    const pct = (p: string, full: number) =>
+      p.endsWith('%') ? (parseFloat(p) / 100) * full : parseFloat(p);
+    let rgb: number[], alpha: string | undefined;
+    if (fn[1]!.startsWith('rgb')) {
+      rgb = parts.slice(0, 3).map((p) => pct(p, 255));
+      alpha = parts[3];
+    } else if (fn[1]!.startsWith('hsl')) {
+      const h = parts[0] ?? '';
+      const deg = h.endsWith('turn')
+        ? parseFloat(h) * 360
+        : h.endsWith('rad')
+          ? (parseFloat(h) * 180) / Math.PI
+          : parseFloat(h);
+      rgb = hslToRgb(((deg % 360) + 360) % 360, pct(parts[1] ?? '', 1), pct(parts[2] ?? '', 1));
+      alpha = parts[3];
+    } else {
+      if (parts[0] !== 'srgb') return null;
+      rgb = parts.slice(1, 4).map((p) => pct(p, 1) * 255);
+      alpha = parts[4];
+    }
+    const a = alpha === undefined ? 1 : pct(alpha, 1);
+    if (rgb.length !== 3 || ![...rgb, a].every(Number.isFinite)) return null;
+    return [...rgb.map((v) => clamp(v, 0, 255)), clamp(a, 0, 1)];
+  }
+  const viaCanvas = probe ? canvasColor(t) : null;
+  return viaCanvas ? parseColor(viaCanvas, false) : null;
+}
+
+/** Premultiplied alpha avoids muddy grays when fading from transparent. */
+export const premultiply = (c: number[]): number[] => [
+  c[0]! * c[3]!,
+  c[1]! * c[3]!,
+  c[2]! * c[3]!,
+  c[3]!,
+];
+
+export function colorString(ch: number[]): string {
+  const a = clamp(ch[3] ?? 1, 0, 1);
+  const f = (v: number | undefined) => (a > 0 ? clamp(Math.round((v ?? 0) / a), 0, 255) : 0);
+  return `rgba(${f(ch[0])}, ${f(ch[1])}, ${f(ch[2])}, ${Math.round(a * 1000) / 1000})`;
+}
+
+export type Parsed = { kind: 'len'; n: number; unit?: string } | { kind: 'color'; ch: number[] };
+
+/** Number, length or color. `null` if unrecognized. */
+export function parseValue(v: unknown): Parsed | null {
+  if (typeof v === 'number') return Number.isFinite(v) ? { kind: 'len', n: v } : null;
+  if (typeof v !== 'string') return null;
+  const t = v.trim().toLowerCase();
+  const m = LEN.exec(t);
+  if (m)
+    return m[2] ? { kind: 'len', n: Number(m[1]), unit: m[2] } : { kind: 'len', n: Number(m[1]) };
+  const c = parseColor(t);
+  return c ? { kind: 'color', ch: premultiply(c) } : null;
+}
+
+const MANAGED = new Set(['transform', 'translate', 'rotate', 'scale', 'filter', 'opacity']);
+
+/** `null` if the name is valid, otherwise the reason. */
+export function checkProp(name: string): string | null {
+  if (!/^-?[a-z][a-z-]*$/.test(name)) return 'Invalid property name';
+  if (MANAGED.has(name))
+    return `"${name}" is managed by Motide: use x, y, rotate, scale, opacity, blur... or a wrapper`;
+  if (
+    typeof CSS !== 'undefined' &&
+    typeof CSS.supports === 'function' &&
+    !CSS.supports(name, 'initial')
+  ) {
+    return 'Unknown CSS property';
+  }
+  return null;
+}
+
+function computed(el: StyleTarget, name: string): string | undefined {
+  if (typeof getComputedStyle !== 'function' || (el as { nodeType?: number }).nodeType !== 1)
+    return undefined;
+  return getComputedStyle(el as unknown as Element)
+    .getPropertyValue(name)
+    .trim();
+}
+
+/** `null`: the current value can't be preserved. `{}`: nothing to read. */
+export function readCss(el: StyleTarget, name: string): Props | null {
+  const value = computed(el, name);
+  if (!value || value === 'none') return {};
+  if (name.startsWith('--')) {
+    const v = Number(value);
+    return Number.isFinite(v) ? { [name]: v } : null;
+  }
+  const parts = value.split(/\s+/);
+  const num = (text: string, unit = ''): number => {
+    if (!text.endsWith(unit)) return NaN;
+    const raw = text.slice(0, text.length - unit.length);
+    return raw === '' ? NaN : Number(raw);
+  };
+  if (name === 'translate') {
+    const [x = 0, y = 0, z = 0] = parts.map((p) => num(p, 'px'));
+    return Number.isFinite(x) && Number.isFinite(y) && z === 0 ? { x, y } : null;
+  }
+  if (name === 'scale') {
+    const [x = 1, y = x, z = 1] = parts.map((p) => num(p));
+    if (!Number.isFinite(x) || !Number.isFinite(y) || z !== 1) return null;
+    return x === y ? { scale: x } : { scaleX: x, scaleY: y };
+  }
+  if (name === 'rotate') {
+    const deg = parts.length === 1 ? num(value, 'deg') : NaN;
+    return Number.isFinite(deg) ? { rotate: deg } : null;
+  }
+  if (name === 'opacity') return { opacity: Number(value) };
+  const out: Props = {};
+  for (const part of value.match(/[a-z-]+\([^()]*(\([^()]*\))?[^()]*\)/g) ?? []) {
+    const fn = part.slice(0, part.indexOf('('));
+    const v = num(part.slice(fn.length + 1, -1), fn === 'blur' ? 'px' : '');
+    if (!FILTERS.includes(fn) || !Number.isFinite(v)) return null;
+    out[fn as Prop] = v;
+  }
+  return out;
+}
+
+/** `undefined`: nothing to read. `null`: not a length (auto, calc...). */
+export function readLenCss(
+  el: StyleTarget,
+  name: string,
+): { n: number; unit: string } | null | undefined {
+  const v = computed(el, name);
+  if (!v) return undefined;
+  const m = LEN.exec(v.toLowerCase());
+  return m ? { n: Number(m[1]), unit: m[2]! } : null;
+}
+
+/** Premultiplied. */
+export function readColorCss(el: StyleTarget, name: string): number[] | null | undefined {
+  const v = computed(el, name);
+  if (!v) return undefined;
+  const c = parseColor(v);
+  return c ? premultiply(c) : null;
+}
+
+/** Pixels per 1 `unit`, measured on the element since % depends on the parent. */
+function pxPer(
+  el: StyleTarget,
+  name: string,
+  unit: string,
+  inline: string | undefined,
+): number | null {
+  if (unit === 'px') return 1;
+  const style = el.style as StyleTarget['style'] & { getPropertyValue?: (n: string) => string };
+  const prev = inline ?? style.getPropertyValue?.(name) ?? '';
+  style.setProperty(name, `100${unit}`);
+  const got = computed(el, name) ?? '';
+  if (prev) style.setProperty(name, prev);
+  else style.removeProperty(name);
+  const m = LEN.exec(got.toLowerCase());
+  const px = m && m[2] === 'px' ? Number(m[1]) : 0;
+  return px ? px / 100 : null;
+}
+
+/** `null` if the conversion fails. */
+export function convertUnit(
+  el: StyleTarget,
+  name: string,
+  v: number,
+  from: string,
+  to: string,
+  inline?: string,
+): number | null {
+  if (from === to) return v;
+  const a = pxPer(el, name, from, inline),
+    b = pxPer(el, name, to, inline);
+  return a && b ? (v * a) / b : null;
+}
