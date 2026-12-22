@@ -39,9 +39,7 @@ export type Fx = (ms: number, params: FxParams) => Offset;
 export type CssValue = number | string;
 type Numeric = { [P in NativeProp | `--${string}`]?: number };
 /** Native props and variables are numbers. Other CSS properties also take lengths and colors. */
-export type To = { [P in keyof Numeric]?: number | number[] } & {
-  [css: string]: CssValue | CssValue[] | undefined;
-};
+export type To = { [P in keyof Numeric]?: number | number[] } & { [css: string]: CssValue | CssValue[] | undefined };
 export type From = Numeric & { [css: string]: CssValue | undefined };
 
 /** A name registered with `actor()`, or the element itself. */

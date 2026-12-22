@@ -44,15 +44,7 @@ function valueAt(s: Track, ms: number): number {
 }
 export type Event =
   | { kind: 'call'; at: number; name: string; arg: unknown; onSkip: 'run' | 'omit' }
-  | {
-      kind: 'fx';
-      at: number;
-      actor: string;
-      id: string;
-      name: string;
-      dur?: number;
-      params: FxParams;
-    }
+  | { kind: 'fx'; at: number; actor: string; id: string; name: string; dur?: number; params: FxParams }
   | { kind: 'stopFx'; at: number; actor: string; id: string };
 export type Item = Segment | Event;
 
@@ -80,8 +72,7 @@ export function compile(cue: Cue, cat: Catalog): Plan {
   const labels = new Map<string, number>();
   const declare = (c: Cue, at: number) => {
     if (c.label === undefined) return;
-    if (!/^[A-Za-z_]\w*$/.test(c.label))
-      throw new Error(`Invalid label: "${c.label}" (use letters, digits and _)`);
+    if (!/^[A-Za-z_]\w*$/.test(c.label)) throw new Error(`Invalid label: "${c.label}" (use letters, digits and _)`);
     if (labels.has(c.label)) throw new Error(`Duplicate label: "${c.label}"`);
     labels.set(c.label, at);
   };
@@ -91,14 +82,8 @@ export function compile(cue: Cue, cat: Catalog): Plan {
       if (!Number.isFinite(p)) throw new Error(`Invalid position: ${p}`);
       t = base + p;
     } else {
-      const m =
-        typeof p === 'string'
-          ? /^(<|>|[A-Za-z_]\w*)(?:([+-])(\d+(?:\.\d+)?))?$/.exec(p.trim())
-          : null;
-      if (!m)
-        throw new Error(
-          `Invalid position: ${JSON.stringify(p)} (use ms, a label, '<' or '>', with +/- ms)`,
-        );
+      const m = typeof p === 'string' ? /^(<|>|[A-Za-z_]\w*)(?:([+-])(\d+(?:\.\d+)?))?$/.exec(p.trim()) : null;
+      if (!m) throw new Error(`Invalid position: ${JSON.stringify(p)} (use ms, a label, '<' or '>', with +/- ms)`);
       const anchor = m[1] === '<' ? prevStart : m[1] === '>' ? prevEnd : labels.get(m[1]!);
       if (anchor === undefined) throw new Error(`Unknown label: "${m[1]}" (declare it before use)`);
       t = anchor + (m[2] ? (m[2] === '-' ? -1 : 1) * Number(m[3]) : 0);
@@ -188,11 +173,7 @@ export function compile(cue: Cue, cat: Catalog): Plan {
       const list = Array.isArray(raw) ? raw : [raw];
       if (Object.hasOwn(DEFAULTS, name) || name.startsWith('--')) {
         const to = list as number[];
-        if (
-          !to.length ||
-          !to.every(Number.isFinite) ||
-          (from !== undefined && !Number.isFinite(from))
-        ) {
+        if (!to.length || !to.every(Number.isFinite) || (from !== undefined && !Number.isFinite(from))) {
           throw new Error(
             `Non-numeric value in ${id}.${key} (lengths like '50%' and colors only work on CSS properties, not x, y, opacity...)`,
           );
@@ -205,14 +186,8 @@ export function compile(cue: Cue, cat: Catalog): Plan {
       const parsed = list.map(parseValue);
       const first = parsed[0];
       const f = from === undefined ? undefined : parseValue(from);
-      if (
-        !first ||
-        parsed.some((p) => !p || p.kind !== first.kind) ||
-        (from !== undefined && f?.kind !== first.kind)
-      ) {
-        throw new Error(
-          `Invalid value in ${id}.${key}: use numbers, lengths ('50%') or colors, without mixing`,
-        );
+      if (!first || parsed.some((p) => !p || p.kind !== first.kind) || (from !== undefined && f?.kind !== first.kind)) {
+        throw new Error(`Invalid value in ${id}.${key}: use numbers, lengths ('50%') or colors, without mixing`);
       }
       if (first.kind === 'color') {
         for (let i = 0; i < 4; i++) {
@@ -225,11 +200,9 @@ export function compile(cue: Cue, cat: Catalog): Plan {
       } else {
         const lens = [...parsed, ...(f ? [f] : [])] as Extract<Parsed, { kind: 'len' }>[];
         const units = new Set(lens.flatMap((p) => (p.unit ? [p.unit] : [])));
-        if (units.size > 1)
-          throw new Error(`Mixed units in ${id}.${key}: ${[...units].join(' and ')}`);
+        if (units.size > 1) throw new Error(`Mixed units in ${id}.${key}: ${[...units].join(' and ')}`);
         const unit = [...units][0];
-        if (unit !== undefined && !knownUnit(unit))
-          throw new Error(`Unknown unit in ${id}.${key}: "${unit}"`);
+        if (unit !== undefined && !knownUnit(unit)) throw new Error(`Unknown unit in ${id}.${key}: "${unit}"`);
         seg(
           name,
           (parsed as Extract<Parsed, { kind: 'len' }>[]).map((p) => p.n),
@@ -253,23 +226,18 @@ export function compile(cue: Cue, cat: Catalog): Plan {
     if (it.kind !== 'seg' || !it.css?.unit) continue;
     const prev = units.get(it.channel);
     if (prev && prev !== it.css.unit)
-      throw new Error(
-        `Mixed units in ${it.actor}.${it.prop} within one cue (${prev} and ${it.css.unit})`,
-      );
+      throw new Error(`Mixed units in ${it.actor}.${it.prop} within one cue (${prev} and ${it.css.unit})`);
     units.set(it.channel, it.css.unit);
   }
   for (const it of items)
-    if (it.kind === 'seg' && it.css && !it.css.unit && units.has(it.channel))
-      it.css.unit = units.get(it.channel);
+    if (it.kind === 'seg' && it.css && !it.css.unit && units.has(it.channel)) it.css.unit = units.get(it.channel);
   items.sort((a, b) => a.at - b.at);
 
   const busyUntil = new Map<string, number>();
   for (const it of items) {
     if (it.kind !== 'seg') continue;
     if (it.at < (busyUntil.get(it.channel) ?? 0) - 1e-6) {
-      throw new Error(
-        `Cue conflict: two simultaneous steps on ${it.actor}.${it.prop.split('#')[0]}`,
-      );
+      throw new Error(`Cue conflict: two simultaneous steps on ${it.actor}.${it.prop.split('#')[0]}`);
     }
     busyUntil.set(it.channel, it.at + span(it));
   }
@@ -389,13 +357,7 @@ export class Playback extends Run {
       for (const next of list) if (next.at <= now) s = next;
       let ms = now - s.at;
       const rewound = this.dir < 0 && now <= 0;
-      if (
-        this.host.reducedMotion &&
-        MOTION.has(s.prop) &&
-        !rewound &&
-        (ms >= 0 || s.from !== undefined)
-      )
-        ms = span(s);
+      if (this.host.reducedMotion && MOTION.has(s.prop) && !rewound && (ms >= 0 || s.from !== undefined)) ms = span(s);
       const before = ms < 0 || (ms === 0 && s.dur > 0);
       const v = before ? s.path[0]! : valueAt(s, ms);
       const moving = !before && ms < span(s);
@@ -419,8 +381,7 @@ export class Playback extends Run {
   /** Flips direction, even after finishing. Commands and effects aren't undone. */
   reverse(): void {
     if (this.reason) {
-      const done =
-        this.reason === 'completed' || this.reason === 'skipped' || this.reason === 'reversed';
+      const done = this.reason === 'completed' || this.reason === 'skipped' || this.reason === 'reversed';
       if (!done || !this.channels.size || !this.onRevive()) return;
       this.revive();
       this.skipping = false;

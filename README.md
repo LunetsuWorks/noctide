@@ -1,24 +1,24 @@
-# Motide
+# Noctide
 
 A TypeScript animation engine for the web, with no runtime dependencies.
 
-> Motide is in early development (0.x). The API may change between versions.
+> Noctide is in early development (0.x). The API may change between versions.
 
 ## Install
 
 ```bash
-npm install motide
+npm install noctide
 ```
 
 ## Usage
 
 ```ts
-import { Motide } from 'motide';
+import { Noctide } from 'noctide';
 
-const motide = new Motide();
+const noctide = new Noctide();
 const card = document.querySelector<HTMLElement>('.card')!;
 
-const run = motide.play({
+const run = noctide.play({
   actor: card,
   from: { opacity: 0, y: 24 },
   to: { opacity: 1, y: 0 },
@@ -28,14 +28,14 @@ const run = motide.play({
 await run.finished;
 ```
 
-Without `from`, the animation starts at the element's current CSS value. Don't use CSS `transition` on the properties that Motide animates.
+Without `from`, the animation starts at the element's current CSS value. Don't use CSS `transition` on the properties that Noctide animates.
 
 ## Sequences
 
 Animations are plain objects. Use `seq`, `par` and `wait` to combine them.
 
 ```ts
-motide.play({
+noctide.play({
   seq: [
     { actor: title, to: { opacity: 1 }, duration: 400 },
     { wait: 200 },
@@ -74,29 +74,29 @@ run.cancel(); // stop where it is
 
 ```ts
 // Play once when the element enters the viewport
-motide.onView(card, { actor: card, from: { opacity: 0 }, to: { opacity: 1 }, duration: 400 });
+noctide.onView(card, { actor: card, from: { opacity: 0 }, to: { opacity: 1 }, duration: 400 });
 
 // Tie the animation to the scroll position
-motide.onScroll(article, {
+noctide.onScroll(article, {
   actor: bar, from: { width: '0%' }, to: { width: '100%' }, duration: 1000, ease: 'linear',
 });
 
 // Animate a layout change (FLIP)
-motide.flip(list.children, () => list.append(list.firstElementChild!));
+noctide.flip(list.children, () => list.append(list.firstElementChild!));
 ```
 
 The change passed to `flip` must be synchronous (in React, use `flushSync`). Added and removed elements are not animated.
 
 ## More
 
-- **Effects:** `shake`, `float` and `breathe`, or your own with `motide.defineFx()`
-- **Commands:** run your own code from a sequence with `motide.command()`
-- **Typewriter:** `motide.type(element, text, { speed: 40 })`
+- **Effects:** `shake`, `float` and `breathe`, or your own with `noctide.defineFx()`
+- **Commands:** run your own code from a sequence with `noctide.command()`
+- **Typewriter:** `noctide.type(element, text, { speed: 40 })`
 - **Presets:** `enter`, `exit`, `crossfade`, `flash`, `throughBlack`, `impact`, `camera`, `focus`, `stagger`
-- **Save and restore:** `motide.snapshot()` and `motide.restore()`, for named actors (`motide.actor()`)
+- **Save and restore:** `noctide.snapshot()` and `noctide.restore()`, for named actors (`noctide.actor()`)
 - **Reduced motion:** follows `prefers-reduced-motion`
 
-Call `motide.destroy()` when you no longer need the instance.
+Call `noctide.destroy()` when you no longer need the instance.
 
 ## Browser support
 

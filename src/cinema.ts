@@ -31,12 +31,7 @@ export const flash = (overlay: Target, duration = 350): Cue => ({
 });
 
 /** Fades to black, runs the command, fades back in. The command also runs on skip. */
-export const throughBlack = (
-  overlay: Target,
-  command: string,
-  arg?: unknown,
-  duration = 1200,
-): Cue => ({
+export const throughBlack = (overlay: Target, command: string, arg?: unknown, duration = 1200): Cue => ({
   seq: [
     { actor: overlay, to: { opacity: 1 }, duration: duration * 0.4, ease: 'inSine' },
     { call: command, arg },
@@ -46,10 +41,7 @@ export const throughBlack = (
 });
 
 export const impact = (stage: Target, overlay: Target): Cue => ({
-  par: [
-    flash(overlay, 250),
-    { fx: 'shake', actor: stage, duration: 450, params: { intensity: 18 } },
-  ],
+  par: [flash(overlay, 250), { fx: 'shake', actor: stage, duration: 450, params: { intensity: 18 } }],
 });
 
 /** Parallax camera. depth 0 stays still, 1 is the main plane. */
@@ -75,10 +67,7 @@ export const focus = (speaker: Target, cast: Target[], duration = 300): Cue => (
   par: cast.map((actor): Cue => ({
     actor,
     duration,
-    to:
-      actor === speaker
-        ? { blur: 0, brightness: 1, scale: 1.03 }
-        : { blur: 2, brightness: 0.6, scale: 1 },
+    to: actor === speaker ? { blur: 0, brightness: 1, scale: 1.03 } : { blur: 2, brightness: 0.6, scale: 1 },
   })),
 });
 

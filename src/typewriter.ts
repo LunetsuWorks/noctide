@@ -22,8 +22,7 @@ const PAUSES: Record<string, number> = {
 };
 
 /** Splits by grapheme so emoji and accents stay whole. */
-export const graphemes = (text: string): string[] =>
-  Array.from(new Intl.Segmenter().segment(text), (s) => s.segment);
+export const graphemes = (text: string): string[] => Array.from(new Intl.Segmenter().segment(text), (s) => s.segment);
 
 export class Typewriter extends Run {
   private index = 0;
@@ -86,28 +85,23 @@ export function parseMarkup(raw: string): { text: string; fx: TextFx[] } {
 
 // position/top/left work on inline letters without affecting line breaks.
 const TEXT_CSS = `
-.motide-paused .motide-wave,.motide-paused .motide-shake{animation-play-state:paused!important}
-.motide-wave{position:relative;animation:motide-wave 1.2s ease-in-out infinite}
-.motide-shake{position:relative;animation:motide-shake .25s steps(2) infinite}
-@keyframes motide-wave{0%,100%{top:0}50%{top:-.18em}}
-@keyframes motide-shake{0%,100%{top:0;left:0}25%{top:.05em;left:-.05em}75%{top:-.05em;left:.05em}}`;
+.noctide-paused .noctide-wave,.noctide-paused .noctide-shake{animation-play-state:paused!important}
+.noctide-wave{position:relative;animation:noctide-wave 1.2s ease-in-out infinite}
+.noctide-shake{position:relative;animation:noctide-shake .25s steps(2) infinite}
+@keyframes noctide-wave{0%,100%{top:0}50%{top:-.18em}}
+@keyframes noctide-shake{0%,100%{top:0;left:0}25%{top:.05em;left:-.05em}75%{top:-.05em;left:.05em}}`;
 
 /** Renders the full text hidden to avoid reflow, plus a copy for screen readers. */
-export function mountText(
-  box: HTMLElement,
-  text: string,
-  fx: TextFx[] = [],
-): (index: number) => void {
+export function mountText(box: HTMLElement, text: string, fx: TextFx[] = []): (index: number) => void {
   const doc = box.ownerDocument;
   const full = doc.createElement('span');
   full.textContent = text;
-  full.style.cssText =
-    'position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap';
+  full.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap';
   const visual = doc.createElement('span');
   visual.setAttribute('aria-hidden', 'true');
-  if (fx.some(Boolean) && !doc.getElementById('motide-text-fx')) {
+  if (fx.some(Boolean) && !doc.getElementById('noctide-text-fx')) {
     const style = doc.createElement('style');
-    style.id = 'motide-text-fx';
+    style.id = 'noctide-text-fx';
     style.textContent = TEXT_CSS;
     doc.head.appendChild(style);
   }
@@ -116,7 +110,7 @@ export function mountText(
     s.textContent = g;
     s.style.visibility = 'hidden';
     if (fx[i]) {
-      s.className = `motide-${fx[i]}`;
+      s.className = `noctide-${fx[i]}`;
       s.style.animationDelay = `${-i * 70}ms`;
     }
     visual.appendChild(s);

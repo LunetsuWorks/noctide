@@ -1,6 +1,6 @@
 import { parseColor } from '../src/css.js';
 import { parseMarkup } from '../src/typewriter.js';
-import { Motide, camera, graphemes, throughBlack, type Snapshot } from '../src/index.js';
+import { Noctide, camera, graphemes, throughBlack, type Snapshot } from '../src/index.js';
 
 let passed = 0;
 function ok(cond: unknown, msg: string): void {
@@ -30,7 +30,7 @@ const fake = () => {
     },
   };
 };
-const make = () => new Motide({ autoStart: false, reducedMotion: false });
+const make = () => new Noctide({ autoStart: false, reducedMotion: false });
 // Minimal CSS.supports stub for Node.
 (globalThis as unknown as { CSS: unknown }).CSS = {
   supports: (n: string) => ['width', 'height', 'background-color', 'line-height'].includes(n),
@@ -39,11 +39,7 @@ const make = () => new Motide({ autoStart: false, reducedMotion: false });
 async function main() {
   {
     const errs: string[] = [];
-    const m = new Motide({
-      autoStart: false,
-      reducedMotion: false,
-      onError: (_, c) => errs.push(c),
-    });
+    const m = new Noctide({ autoStart: false, reducedMotion: false, onError: (_, c) => errs.push(c) });
     let writes = 0;
     const el = Object.assign(fake(), { isConnected: true });
     const set = el.style.setProperty;
@@ -79,20 +75,14 @@ async function main() {
     ok(m.get('a', 'x') < 100 && m.get('a', 'x') > 90, 'spring reverse starts smoothly');
     m.update(one);
     ok(m.get('a', 'x') === 0, 'yoyo spring ends at the start');
-    const r = new Motide({ autoStart: false, reducedMotion: true });
+    const r = new Noctide({ autoStart: false, reducedMotion: true });
     r.actor('a');
     r.play({ actor: 'a', from: { x: -100 }, to: { x: 0 }, delay: 200, duration: 100 });
     ok(r.get('a', 'x') === 0, 'no flash with reduced motion');
     const q = parseMarkup('{wave}a{shake}b{/}c{/} \\{wave\\}');
-    ok(
-      q.text === 'abc {wave}' && q.fx.slice(0, 3).join() === 'wave,shake,wave',
-      'nesting and escaping',
-    );
+    ok(q.text === 'abc {wave}' && q.fx.slice(0, 3).join() === 'wave,shake,wave', 'nesting and escaping');
   }
-  ok(
-    parseMarkup('a {wave}ü{/}').text === 'a ü' && parseMarkup('a {wave}ü{/}').fx[2] === 'wave',
-    'text markup',
-  );
+  ok(parseMarkup('a {wave}ü{/}').text === 'a ü' && parseMarkup('a {wave}ü{/}').fx[2] === 'wave', 'text markup');
   {
     const m = make();
     m.actor('a');
@@ -201,18 +191,11 @@ async function main() {
     m.actor('a', el).actor('bg');
     const before = m.snapshot();
     m.play({
-      par: [
-        { actor: 'a', to: { x: 80 }, duration: 500 },
-        { fx: 'float', actor: 'a' },
-        camera({ bg: 0.5 }, { x: 100 }),
-      ],
+      par: [{ actor: 'a', to: { x: 80 }, duration: 500 }, { fx: 'float', actor: 'a' }, camera({ bg: 0.5 }, { x: 100 })],
     });
     m.update(100);
     const save = JSON.parse(JSON.stringify(m.snapshot())) as Snapshot;
-    ok(
-      save.actors.a?.x === 80 && save.actors.bg?.x === -50 && save.fx.length === 1,
-      'saves the destination',
-    );
+    ok(save.actors.a?.x === 80 && save.actors.bg?.x === -50 && save.fx.length === 1, 'saves the destination');
     m.restore(before);
     ok(m.get('a', 'x') === 0 && el.css.translate === undefined, 'rollback cleans the DOM');
     m.restore(save);
@@ -239,10 +222,7 @@ async function main() {
     const m = make();
     m.actor('a');
     const ac = new AbortController();
-    const p = m.play(
-      { actor: 'a', to: { x: 100 }, duration: 100, ease: 'linear' },
-      { signal: ac.signal },
-    );
+    const p = m.play({ actor: 'a', to: { x: 100 }, duration: 100, ease: 'linear' }, { signal: ac.signal });
     m.speed.scene = 0;
     m.update(50);
     ok(m.get('a', 'x') === 0, 'paused');
@@ -266,11 +246,7 @@ async function main() {
   }
   {
     const errs: string[] = [];
-    const m = new Motide({
-      autoStart: false,
-      reducedMotion: false,
-      onError: (_, s) => errs.push(s),
-    });
+    const m = new Noctide({ autoStart: false, reducedMotion: false, onError: (_, s) => errs.push(s) });
     m.actor('a', fake()).defineFx('bad', () => {
       throw new Error('fx');
     });
@@ -282,10 +258,7 @@ async function main() {
     const p = m.play({ actor: 'a', to: { x: 10 }, duration: 10 });
     m.play({ fx: 'bad', actor: 'a' });
     m.update(100);
-    ok(
-      (await t.finished) === 'cancelled' && (await p.finished) === 'completed',
-      'other runs continue',
-    );
+    ok((await t.finished) === 'cancelled' && (await p.finished) === 'completed', 'other runs continue');
     ok(errs.includes('run') && errs.includes('fx:bad') && !m.busy, 'errors reported');
     m.restore({ v: 1, actors: {}, fx: [{ actor: 'a', id: 'z', name: 'gone', params: {} }] });
     ok(errs.includes('fx:gone'), 'save with removed effect');
@@ -295,10 +268,7 @@ async function main() {
       el = fake();
     const p = m.play({ actor: el, to: { x: 10 }, duration: 100, ease: 'linear' });
     m.update(100);
-    ok(
-      (await p.finished) === 'completed' && el.css.translate === '10px 0px',
-      'animates without actor()',
-    );
+    ok((await p.finished) === 'completed' && el.css.translate === '10px 0px', 'animates without actor()');
     ok(Object.keys(m.snapshot().actors).length === 0, 'unnamed stays out of the save');
     m.actor('name', el);
     ok(el.css.translate === undefined, 'naming replaces the anonymous actor');
@@ -316,10 +286,7 @@ async function main() {
         }),
       'invalid scene',
     );
-    ok(
-      before.get(el, 'x') === 0 && el.css.translate === '5px 0px',
-      'invalid scene registers nothing',
-    );
+    ok(before.get(el, 'x') === 0 && el.css.translate === '5px 0px', 'invalid scene registers nothing');
   }
   {
     const g = globalThis as unknown as { getComputedStyle?: unknown };
@@ -332,35 +299,16 @@ async function main() {
     };
     g.getComputedStyle = () => ({ getPropertyValue: (k: string) => comp[k] ?? '' });
     const errs: string[] = [];
-    const m = new Motide({
-      autoStart: false,
-      reducedMotion: false,
-      onError: (_, s) => errs.push(s),
-    });
+    const m = new Noctide({ autoStart: false, reducedMotion: false, onError: (_, s) => errs.push(s) });
     const el = Object.assign(fake(), { nodeType: 1 });
-    const p = m.play({
-      actor: el,
-      to: { x: 110, opacity: 1, blur: 2 },
-      duration: 100,
-      ease: 'linear',
-    });
+    const p = m.play({ actor: el, to: { x: 110, opacity: 1, blur: 2 }, duration: 100, ease: 'linear' });
     m.update(50);
-    ok(
-      m.get(el, 'opacity') === 0.5 && m.get(el, 'x') === 60 && m.get(el, 'y') === 20,
-      'starts from the CSS value',
-    );
-    ok(
-      el.css.translate === '60px 20px' && el.css.filter === 'blur(1px) brightness(0.5)',
-      'keeps y and other filters',
-    );
+    ok(m.get(el, 'opacity') === 0.5 && m.get(el, 'x') === 60 && m.get(el, 'y') === 20, 'starts from the CSS value');
+    ok(el.css.translate === '60px 20px' && el.css.filter === 'blur(1px) brightness(0.5)', 'keeps y and other filters');
     m.update(50);
     await p.finished;
     comp.translate = '-50% -50%';
-    const q = new Motide({
-      autoStart: false,
-      reducedMotion: false,
-      onError: (_, s) => errs.push(s),
-    });
+    const q = new Noctide({ autoStart: false, reducedMotion: false, onError: (_, s) => errs.push(s) });
     q.play({ actor: Object.assign(fake(), { nodeType: 1 }), to: { x: 5 } });
     ok(errs.length === 1 && errs[0] === 'css:translate', 'warns about translate in %');
     g.getComputedStyle = real;
@@ -394,18 +342,15 @@ async function main() {
   }
   {
     ok(
-      parseColor('#f00')!.join() === '255,0,0,1' &&
-        parseColor('rgb(0 0 255 / 50%)')!.join() === '0,0,255,0.5',
+      parseColor('#f00')!.join() === '255,0,0,1' && parseColor('rgb(0 0 255 / 50%)')!.join() === '0,0,255,0.5',
       'hex and rgb',
     );
     ok(
-      parseColor('hsl(120, 100%, 50%)')!.map(Math.round).join() === '0,255,0,1' &&
-        parseColor('transparent')![3] === 0,
+      parseColor('hsl(120, 100%, 50%)')!.map(Math.round).join() === '0,255,0,1' && parseColor('transparent')![3] === 0,
       'hsl and transparent',
     );
     ok(
-      parseColor('color(srgb 1 0 0 / .5)')!.join() === '255,0,0,0.5' &&
-        parseColor('color-like') === null,
+      parseColor('color(srgb 1 0 0 / .5)')!.join() === '255,0,0,0.5' && parseColor('color-like') === null,
       'color() and invalid',
     );
     const g = globalThis as unknown as { getComputedStyle?: unknown };
@@ -435,10 +380,7 @@ async function main() {
     await p.finished;
     ok(m.snapshot().units?.box?.width === '%', 'unit goes into the save');
     m.play({ actor: 'box', to: { width: '10px' }, duration: 100, ease: 'linear' });
-    ok(
-      m.get('box', 'width') === 400 && m.get(el, 'width') === 400,
-      'converts back to px (100% = 400px)',
-    );
+    ok(m.get('box', 'width') === 400 && m.get(el, 'width') === 400, 'converts back to px (100% = 400px)');
     m.update(100);
     ok(el.css.width === '10px', 'arrives in px');
     m.play({ actor: 'box', to: { width: 20 }, duration: 0 });
@@ -447,10 +389,7 @@ async function main() {
     base['background-color'] = 'rgba(0, 0, 0, 0)';
     m.play({ actor: fade, to: { 'background-color': '#ff0000' }, duration: 100, ease: 'linear' });
     m.update(50);
-    ok(
-      fade.css['background-color'] === 'rgba(255, 0, 0, 0.5)',
-      'transparent does not go through gray',
-    );
+    ok(fade.css['background-color'] === 'rgba(255, 0, 0, 0.5)', 'transparent does not go through gray');
     const lh = Object.assign(fake(), { nodeType: 1 });
     base['line-height'] = '24px';
     base['font-size'] = '16px';
@@ -459,10 +398,7 @@ async function main() {
     ok(lh.css['line-height'] === '2', 'numeric line-height is a multiplier, not px');
     throws(() => m.play({ actor: 'box', to: { width: '10foo' } }), 'unknown unit');
     throws(() => m.play({ actor: 'box', to: { width: 'bogus' } }), 'invalid value');
-    throws(
-      () => m.play({ actor: 'box', to: { transform: 'none' } }),
-      'transform belongs to Motide',
-    );
+    throws(() => m.play({ actor: 'box', to: { transform: 'none' } }), 'transform belongs to Noctide');
     throws(
       () =>
         m.play({
@@ -473,10 +409,7 @@ async function main() {
         }),
       'mixed units',
     );
-    throws(
-      () => m.play({ actor: 'box', to: { width: '10px' }, from: { height: 0 } }),
-      'from without to',
-    );
+    throws(() => m.play({ actor: 'box', to: { width: '10px' }, from: { height: 0 } }), 'from without to');
     m.restore(m.snapshot());
     g.getComputedStyle = real;
   }
@@ -494,17 +427,11 @@ async function main() {
     });
     ok(p.duration === 200 && p.labels.open === 0, 'duration is the end of the last to finish');
     m.update(80);
-    ok(
-      m.get('a', 'x') === 80 && m.get('b', 'x') === 25 && m.get('c', 'x') === 0,
-      'label and offset',
-    );
+    ok(m.get('a', 'x') === 80 && m.get('b', 'x') === 25 && m.get('c', 'x') === 0, 'label and offset');
     m.update(40);
     ok(m.get('c', 'x') === 24, '< = previous sibling start (30) + 60');
     m.update(80);
-    ok(
-      m.get('b', 'x') === 50 && m.get('c', 'x') === 80 && m.get('a', 'y') === 100,
-      'everything ends correctly',
-    );
+    ok(m.get('b', 'x') === 50 && m.get('c', 'x') === 80 && m.get('a', 'y') === 100, 'everything ends correctly');
     const q = make();
     q.actor('a').actor('b');
     const r = q.play({
@@ -582,13 +509,7 @@ async function main() {
     const cue = {
       seq: [
         { call: 'hi' },
-        {
-          actor: el,
-          from: { opacity: 0 },
-          to: { opacity: 1 },
-          duration: 100,
-          ease: 'linear' as const,
-        },
+        { actor: el, from: { opacity: 0 }, to: { opacity: 1 }, duration: 100, ease: 'linear' as const },
       ],
     };
     const p = m.onView(el as unknown as Element, cue, { threshold: 0.5 });
@@ -631,13 +552,7 @@ async function main() {
     } as unknown as Element;
     const el = fake();
     const box = { getBoundingClientRect: () => ({ top, height: 100 }) } as unknown as Element;
-    const cue = {
-      actor: el,
-      from: { opacity: 0 },
-      to: { opacity: 1 },
-      duration: 100,
-      ease: 'linear' as const,
-    };
+    const cue = { actor: el, from: { opacity: 0 }, to: { opacity: 1 }, duration: 100, ease: 'linear' as const };
     const m = make();
     const p = m.onScroll(box, cue, { root });
     ok(el.css.opacity === '0' && !m.busy, 'starts at 0 before entering');
@@ -677,17 +592,11 @@ async function main() {
       b.rect.top = t;
     };
     const p = m.flip(list, swap, opts);
-    ok(
-      m.get(a as never, 'y') === -50 && m.get(b as never, 'y') === 50,
-      'starts at the old position',
-    );
+    ok(m.get(a as never, 'y') === -50 && m.get(b as never, 'y') === 50, 'starts at the old position');
     m.update(50);
     ok(m.get(a as never, 'y') === -25, 'moves toward the new position');
     m.flip(list, swap, opts);
-    ok(
-      m.get(a as never, 'y') === 25 && p.reason === 'interrupted',
-      'reversing mid-way keeps the visual position',
-    );
+    ok(m.get(a as never, 'y') === 25 && p.reason === 'interrupted', 'reversing mid-way keeps the visual position');
     m.update(100);
     ok(m.get(a as never, 'y') === 0 && m.get(b as never, 'y') === 0, 'ends at rest');
     m.flip(
@@ -697,10 +606,7 @@ async function main() {
       },
       opts,
     );
-    ok(
-      m.get(a as never, 'scaleX') === 0.5 && m.get(a as never, 'x') === -50,
-      'size change scales from the old box',
-    );
+    ok(m.get(a as never, 'scaleX') === 0.5 && m.get(a as never, 'x') === -50, 'size change scales from the old box');
     m.update(100);
     ok(m.get(a as never, 'scaleX') === 1 && m.get(a as never, 'x') === 0, 'scale ends at 1');
     const still = m.flip(list, () => {}, opts);

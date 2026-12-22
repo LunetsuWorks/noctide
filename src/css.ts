@@ -84,8 +84,7 @@ export function parseColor(text: string, probe = true): number[] | null {
   const fn = /^(rgba?|hsla?|color)\((.*)\)$/.exec(t);
   if (fn) {
     const parts = fn[2]!.split(/[\s,/]+/).filter(Boolean);
-    const pct = (p: string, full: number) =>
-      p.endsWith('%') ? (parseFloat(p) / 100) * full : parseFloat(p);
+    const pct = (p: string, full: number) => (p.endsWith('%') ? (parseFloat(p) / 100) * full : parseFloat(p));
     let rgb: number[], alpha: string | undefined;
     if (fn[1]!.startsWith('rgb')) {
       rgb = parts.slice(0, 3).map((p) => pct(p, 255));
@@ -113,12 +112,7 @@ export function parseColor(text: string, probe = true): number[] | null {
 }
 
 /** Premultiplied alpha avoids muddy grays when fading from transparent. */
-export const premultiply = (c: number[]): number[] => [
-  c[0]! * c[3]!,
-  c[1]! * c[3]!,
-  c[2]! * c[3]!,
-  c[3]!,
-];
+export const premultiply = (c: number[]): number[] => [c[0]! * c[3]!, c[1]! * c[3]!, c[2]! * c[3]!, c[3]!];
 
 export function colorString(ch: number[]): string {
   const a = clamp(ch[3] ?? 1, 0, 1);
@@ -134,8 +128,7 @@ export function parseValue(v: unknown): Parsed | null {
   if (typeof v !== 'string') return null;
   const t = v.trim().toLowerCase();
   const m = LEN.exec(t);
-  if (m)
-    return m[2] ? { kind: 'len', n: Number(m[1]), unit: m[2] } : { kind: 'len', n: Number(m[1]) };
+  if (m) return m[2] ? { kind: 'len', n: Number(m[1]), unit: m[2] } : { kind: 'len', n: Number(m[1]) };
   const c = parseColor(t);
   return c ? { kind: 'color', ch: premultiply(c) } : null;
 }
@@ -146,20 +139,15 @@ const MANAGED = new Set(['transform', 'translate', 'rotate', 'scale', 'filter', 
 export function checkProp(name: string): string | null {
   if (!/^-?[a-z][a-z-]*$/.test(name)) return 'Invalid property name';
   if (MANAGED.has(name))
-    return `"${name}" is managed by Motide: use x, y, rotate, scale, opacity, blur... or a wrapper`;
-  if (
-    typeof CSS !== 'undefined' &&
-    typeof CSS.supports === 'function' &&
-    !CSS.supports(name, 'initial')
-  ) {
+    return `"${name}" is managed by Noctide: use x, y, rotate, scale, opacity, blur... or a wrapper`;
+  if (typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && !CSS.supports(name, 'initial')) {
     return 'Unknown CSS property';
   }
   return null;
 }
 
 function computed(el: StyleTarget, name: string): string | undefined {
-  if (typeof getComputedStyle !== 'function' || (el as { nodeType?: number }).nodeType !== 1)
-    return undefined;
+  if (typeof getComputedStyle !== 'function' || (el as { nodeType?: number }).nodeType !== 1) return undefined;
   return getComputedStyle(el as unknown as Element)
     .getPropertyValue(name)
     .trim();
@@ -204,10 +192,7 @@ export function readCss(el: StyleTarget, name: string): Props | null {
 }
 
 /** `undefined`: nothing to read. `null`: not a length (auto, calc...). */
-export function readLenCss(
-  el: StyleTarget,
-  name: string,
-): { n: number; unit: string } | null | undefined {
+export function readLenCss(el: StyleTarget, name: string): { n: number; unit: string } | null | undefined {
   const v = computed(el, name);
   if (!v) return undefined;
   const m = LEN.exec(v.toLowerCase());
@@ -223,12 +208,7 @@ export function readColorCss(el: StyleTarget, name: string): number[] | null | u
 }
 
 /** Pixels per 1 `unit`, measured on the element since % depends on the parent. */
-function pxPer(
-  el: StyleTarget,
-  name: string,
-  unit: string,
-  inline: string | undefined,
-): number | null {
+function pxPer(el: StyleTarget, name: string, unit: string, inline: string | undefined): number | null {
   if (unit === 'px') return 1;
   const style = el.style as StyleTarget['style'] & { getPropertyValue?: (n: string) => string };
   const prev = inline ?? style.getPropertyValue?.(name) ?? '';

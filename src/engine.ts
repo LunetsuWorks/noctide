@@ -1,12 +1,4 @@
-import {
-  colorString,
-  convertUnit,
-  cssName,
-  readColorCss,
-  readCss,
-  readLenCss,
-  toKebab,
-} from './css.js';
+import { colorString, convertUnit, cssName, readColorCss, readCss, readLenCss, toKebab } from './css.js';
 import type { Ease } from './ease.js';
 import { BUILTIN_FX } from './fx.js';
 import type { SpringConfig } from './spring.js';
@@ -88,7 +80,7 @@ export interface FlipOptions {
 type Box = Record<'x' | 'y' | 'scaleX' | 'scaleY', number>;
 export type Command = (arg: unknown, ctx: { skipping: boolean }) => void;
 
-export class Motide {
+export class Noctide {
   reducedMotion: boolean;
   /** Per-layer playback rate. 0 pauses. */
   readonly speed: Record<Layer, number>;
@@ -111,8 +103,7 @@ export class Motide {
   private last = 0;
 
   constructor(opts: EngineOptions = {}) {
-    this.onError =
-      opts.onError ?? ((err, name) => console.error(`[motide] error in "${name}"`, err));
+    this.onError = opts.onError ?? ((err, name) => console.error(`[noctide] error in "${name}"`, err));
     // Text CSS animations bypass update(), so pausing must apply on assignment.
     const values: Record<Layer, number> = { scene: 1, ui: 1 };
     const sync = () => this.syncText();
@@ -201,8 +192,7 @@ export class Motide {
   /** Releases idle unnamed elements that left the DOM. */
   private prune(): void {
     for (const [id, a] of this.actors) {
-      if (!a.anon || a.fx.size || (a.el as { isConnected?: boolean } | null)?.isConnected !== false)
-        continue;
+      if (!a.anon || a.fx.size || (a.el as { isConnected?: boolean } | null)?.isConnected !== false) continue;
       const active = [...this.owners].some(([c, p]) => c.startsWith(`${id}|`) && this.runs.has(p));
       if (!active) this.removeActor(id);
     }
@@ -223,9 +213,7 @@ export class Motide {
     const found = readCss(a.el, name);
     if (!found) {
       this.onError(
-        new Error(
-          `the CSS value of "${name}" can\'t be preserved and will be overwritten; animate a wrapper`,
-        ),
+        new Error(`the CSS value of "${name}" can\'t be preserved and will be overwritten; animate a wrapper`),
         `css:${name}`,
       );
       return undefined;
@@ -240,9 +228,7 @@ export class Motide {
     const ch = readColorCss(a.el, name);
     if (ch === null)
       this.onError(
-        new Error(
-          `unrecognized current color for "${name}" (hex, rgb() and hsl() work); set "from"`,
-        ),
+        new Error(`unrecognized current color for "${name}" (hex, rgb() and hsl() work); set "from"`),
         `css:${name}`,
       );
     else if (ch)
@@ -276,9 +262,7 @@ export class Motide {
     const v = a.el ? convertUnit(a.el, prop, a.state[prop]!, have, want, a.cache.get(prop)) : null;
     if (v === null)
       this.onError(
-        new Error(
-          `could not convert "${prop}" from ${have} to ${want}; set "from" or use the same unit`,
-        ),
+        new Error(`could not convert "${prop}" from ${have} to ${want}; set "from" or use the same unit`),
         `css:${prop}`,
       );
     a.state[prop] = v ?? 0;
@@ -324,16 +308,11 @@ export class Motide {
     // Created before play() so invalid options throw without side effects.
     const observer = new IntersectionObserver(
       (entries) => {
-        if (!entries.some((e) => e.isIntersecting && e.intersectionRatio >= threshold - 0.001))
-          return;
+        if (!entries.some((e) => e.isIntersecting && e.intersectionRatio >= threshold - 0.001)) return;
         observer.disconnect();
         run?.resume();
       },
-      {
-        threshold,
-        ...(rootMargin !== undefined && { rootMargin }),
-        ...(root !== undefined && { root }),
-      },
+      { threshold, ...(rootMargin !== undefined && { rootMargin }), ...(root !== undefined && { root }) },
     );
     run = this.play(cue, { ...opts, hold: true });
     if (run.held) {
@@ -400,8 +379,7 @@ export class Motide {
    * then moves each element from its old box to the new one.
    */
   flip(targets: Element | Iterable<Element>, mutate: () => void, opts: FlipOptions = {}): Playback {
-    const list =
-      'style' in targets ? [targets as Element] : Array.from(targets as Iterable<Element>);
+    const list = 'style' in targets ? [targets as Element] : Array.from(targets as Iterable<Element>);
     const { duration = 300, ease, spring, scale = true } = opts;
     const before = list.map((el) => {
       const target = el as unknown as StyleTarget;
@@ -424,13 +402,7 @@ export class Motide {
       const dy = a.top + a.height / 2 - (b.top + b.height / 2);
       const sx = scale ? a.width / b.width : 1;
       const sy = scale ? a.height / b.height : 1;
-      if (
-        Math.abs(dx) < 0.5 &&
-        Math.abs(dy) < 0.5 &&
-        Math.abs(sx - 1) < 0.001 &&
-        Math.abs(sy - 1) < 0.001
-      )
-        continue;
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5 && Math.abs(sx - 1) < 0.001 && Math.abs(sy - 1) < 0.001) continue;
 
       const prev = this.flips.get(el);
       const pending = prev && (prev.run.reason === null || prev.run.reason === 'cancelled');
@@ -447,14 +419,7 @@ export class Motide {
         to[prop] = rest[prop];
       }
       moved.push({ el, rest });
-      par.push({
-        actor: target,
-        from,
-        to,
-        duration,
-        ...(ease !== undefined && { ease }),
-        ...(spring && { spring }),
-      });
+      par.push({ actor: target, from, to, duration, ...(ease !== undefined && { ease }), ...(spring && { spring }) });
     }
     const run = this.play({ par }, opts);
     for (const { el, rest } of moved) this.flips.set(el, { rest, run });
@@ -511,17 +476,10 @@ export class Motide {
     return run;
   }
 
-  type(
-    box: HTMLElement | ((index: number) => void),
-    text: string,
-    opts: TypeOptions = {},
-  ): Typewriter {
+  type(box: HTMLElement | ((index: number) => void), text: string, opts: TypeOptions = {}): Typewriter {
     this.writers.get(box)?.cancel();
     const marked = parseMarkup(text);
-    const reveal =
-      typeof box === 'function'
-        ? box
-        : mountText(box, marked.text, this.reducedMotion ? [] : marked.fx);
+    const reveal = typeof box === 'function' ? box : mountText(box, marked.text, this.reducedMotion ? [] : marked.fx);
     const run = new Typewriter(marked.text, reveal, opts, (r) => this.runs.delete(r));
     this.writers.set(box, run);
     if (typeof box !== 'function') {
@@ -581,13 +539,7 @@ export class Motide {
       if (Object.keys(a.units).length) units[id] = { ...a.units };
       for (const f of a.fx.values()) {
         if (f.dur === undefined)
-          fx.set(`${id}|${f.id}`, {
-            actor: id,
-            id: f.id,
-            name: f.name,
-            params: { ...f.params },
-            layer: f.layer,
-          });
+          fx.set(`${id}|${f.id}`, { actor: id, id: f.id, name: f.name, params: { ...f.params }, layer: f.layer });
       }
     }
     for (const r of this.runs) {
@@ -603,14 +555,7 @@ export class Motide {
           if (!actors[e.actor]) return;
           const key = `${e.actor}|${e.id}`;
           if (e.kind === 'stopFx' || e.dur !== undefined) fx.delete(key);
-          else
-            fx.set(key, {
-              actor: e.actor,
-              id: e.id,
-              name: e.name,
-              params: { ...e.params },
-              layer: r.layer,
-            });
+          else fx.set(key, { actor: e.actor, id: e.id, name: e.name, params: { ...e.params }, layer: r.layer });
         },
       );
     }
@@ -640,13 +585,7 @@ export class Motide {
       }
       this.actors
         .get(f.actor)
-        ?.fx.set(f.id, {
-          id: f.id,
-          name: f.name,
-          params: f.params,
-          time: 0,
-          layer: f.layer ?? 'scene',
-        });
+        ?.fx.set(f.id, { id: f.id, name: f.name, params: f.params, time: 0, layer: f.layer ?? 'scene' });
     }
     this.flush();
     this.wake();
@@ -672,7 +611,7 @@ export class Motide {
   private syncText(): void {
     for (const [box, layer] of this.texts) {
       if (box.isConnected === false) this.texts.delete(box);
-      else box.classList?.toggle('motide-paused', this.speed[layer] === 0);
+      else box.classList?.toggle('noctide-paused', this.speed[layer] === 0);
     }
   }
 
@@ -790,8 +729,7 @@ export class Motide {
         colors.set(name, ch);
       } else set(k, `${n(v)}${a.units[k] ?? 'px'}`);
     }
-    for (const [name, ch] of colors)
-      if (ch.filter((x) => x !== undefined).length === 4) set(name, colorString(ch));
+    for (const [name, ch] of colors) if (ch.filter((x) => x !== undefined).length === 4) set(name, colorString(ch));
   }
 
   /** The loop only runs while something is animating. */
