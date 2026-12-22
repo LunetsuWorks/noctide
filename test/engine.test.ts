@@ -617,6 +617,77 @@ async function main() {
     m.update(100);
     ok(m.get(a as never, 'y') === 0, 'a cancelled flip does not move the resting place');
   }
+  {
+    const nodes: Element[] = [];
+    const parent = {
+      isConnected: true,
+      appendChild: (el: Node) => {
+        const node = el as unknown as { isConnected: boolean; parentNode: unknown };
+        node.isConnected = true;
+        node.parentNode = parent;
+        nodes.push(el as Element);
+      },
+    };
+    const item = (top: number) => {
+      const el = fake();
+      const node = Object.assign(el, {
+        isConnected: false,
+        parentNode: null as unknown,
+        remove: () => {
+          const i = nodes.indexOf(node as unknown as Element);
+          if (i >= 0) nodes.splice(i, 1);
+          node.isConnected = false;
+          node.parentNode = null;
+        },
+        getBoundingClientRect: () => ({ left: 0, top, width: 100, height: 50 }),
+      });
+      return node;
+    };
+    const add = (el: unknown) => parent.appendChild(el as Node);
+    const a = item(0),
+      b = item(50);
+    add(a);
+    const m = make();
+    const opts = { duration: 100, ease: 'linear' as const, enter: true, leave: true };
+
+    m.flip(nodes, () => add(b), opts);
+    ok(b.css.opacity === '0', 'a new element starts hidden');
+    m.update(50);
+    ok(b.css.opacity === '0.5', 'and fades in');
+    m.update(50);
+    ok(b.css.opacity === '1' && a.css.opacity === undefined, 'only the new one');
+
+    const out = m.flip(nodes, () => b.remove(), opts);
+    ok(b.isConnected && b.css.position === 'absolute', 'a removed element stays while leaving');
+    m.update(50);
+    ok(b.css.opacity === '0.5', 'and fades out');
+    m.update(50);
+    await out.finished;
+    ok(!b.isConnected && b.css.position === undefined, 'then it is removed and its styles restored');
+    ok(b.css.opacity === '1', 'and can be added again');
+
+    add(b);
+    m.flip(nodes, () => b.remove(), opts);
+    let seen = 0;
+    m.flip(nodes, () => (seen = nodes.length), opts);
+    ok(seen === 1 && !b.isConnected, 'the next flip finishes a pending exit before the change');
+
+    m.flip(nodes, () => add(b), opts);
+    m.update(50);
+    const mid = m.flip(nodes, () => b.remove(), opts);
+    m.update(100);
+    await mid.finished;
+    ok(b.css.opacity === '1', 'removed halfway through entering, it still rests visible');
+
+    add(b);
+    m.flip(nodes, () => b.remove(), opts);
+    m.destroy();
+    ok(!b.isConnected, 'destroy removes elements still leaving');
+
+    let changed = false;
+    throws(() => make().flip(nodes, () => (changed = true), { leave: { width: 0 } as never }), 'invalid hidden state');
+    ok(!changed, 'and nothing changes');
+  }
   console.log(`OK: ${passed} checks`);
 }
 main().catch((e) => {

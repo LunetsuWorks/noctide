@@ -74,11 +74,61 @@ export interface FlipOptions {
   spring?: boolean | SpringConfig;
   /** Also animate size changes by scaling. Default true. */
   scale?: boolean;
+  /**
+   * Animate elements that are new to `targets`, which must be a live collection such as `list.children`.
+   * `true` means `{ opacity: 0, scale: 0.9 }`, or give your own hidden state.
+   */
+  enter?: boolean | HiddenState;
+  /** Animate elements that the change removes from the DOM, then remove them. Same values as `enter`. */
+  leave?: boolean | HiddenState;
   layer?: Layer;
   signal?: AbortSignal;
 }
+/** How an element looks before entering or after leaving. */
+export type HiddenState = Partial<Record<NativeProp, number>>;
 type Box = Record<'x' | 'y' | 'scaleX' | 'scaleY', number>;
 export type Command = (arg: unknown, ctx: { skipping: boolean }) => void;
+
+function hiddenState(option: boolean | HiddenState | undefined): HiddenState | undefined {
+  if (!option) return undefined;
+  const state: HiddenState = option === true ? { opacity: 0, scale: 0.9 } : option;
+  for (const [prop, v] of Object.entries(state)) {
+    if (!Object.hasOwn(DEFAULTS, prop) || !Number.isFinite(v)) throw new Error(`Invalid enter/leave value: "${prop}"`);
+  }
+  return state;
+}
+
+/** Puts a removed element back where it was, out of the layout flow. Returns the function that removes it again. */
+function overlay(el: HTMLElement, parent: Node, box: DOMRect, width: number, height: number): () => void {
+  const { style } = el;
+  const css = {
+    position: 'absolute',
+    'box-sizing': 'border-box',
+    margin: '0',
+    left: '0px',
+    top: '0px',
+    width: `${width}px`,
+    height: `${height}px`,
+    'pointer-events': 'none',
+  };
+  const saved = Object.keys(css).map((name) => [name, style.getPropertyValue?.(name) ?? ''] as const);
+  const aria = el.getAttribute?.('aria-hidden') ?? null;
+  for (const [name, value] of Object.entries(css)) style.setProperty(name, value);
+  el.setAttribute?.('aria-hidden', 'true');
+  parent.appendChild(el);
+  const now = el.getBoundingClientRect();
+  style.setProperty('left', `${box.left + box.width / 2 - (now.left + now.width / 2)}px`);
+  style.setProperty('top', `${box.top + box.height / 2 - (now.top + now.height / 2)}px`);
+  return () => {
+    if (el.parentNode === parent) el.remove();
+    for (const [name, value] of saved) {
+      if (value) style.setProperty(name, value);
+      else style.removeProperty(name);
+    }
+    if (aria === null) el.removeAttribute?.('aria-hidden');
+    else el.setAttribute?.('aria-hidden', aria);
+  };
+}
 
 export class Noctide {
   reducedMotion: boolean;
@@ -99,6 +149,10 @@ export class Noctide {
   private nextId = 0;
   /** Where each flipped element rests, kept while its flip is unfinished. */
   private readonly flips = new WeakMap<Element, { rest: Box; run: Playback }>();
+  /** The same for the values changed by enter. */
+  private readonly fades = new WeakMap<Element, { rest: Props; run: Playback }>();
+  /** Removed elements that are still animating out. */
+  private readonly leaving = new Map<Element, { parent: Node; done: () => void }>();
   private frame = 0;
   private last = 0;
 
@@ -141,16 +195,21 @@ export class Noctide {
   removeActor(target: Target): void {
     const id = typeof target === 'string' ? target : this.ids.get(target);
     if (id === undefined) return;
+    this.disown(id);
+    const a = this.actors.get(id);
+    if (a) this.dirty.delete(a);
+    if (a?.el && this.ids.get(a.el) === id) this.ids.delete(a.el);
+    this.actors.delete(id);
+  }
+
+  /** Stops every animation of one actor. */
+  private disown(id: string): void {
     for (const [channel, p] of this.owners) {
       if (channel.startsWith(`${id}|`)) {
         this.owners.delete(channel);
         p.lose(channel);
       }
     }
-    const a = this.actors.get(id);
-    if (a) this.dirty.delete(a);
-    if (a?.el && this.ids.get(a.el) === id) this.ids.delete(a.el);
-    this.actors.delete(id);
   }
 
   private register(id: string, el: StyleTarget | null, initial: Props, anon: boolean): void {
@@ -377,10 +436,16 @@ export class Noctide {
   /**
    * Animates a layout change: measures, calls `mutate` (synchronous DOM change),
    * then moves each element from its old box to the new one.
+   * With `enter` and `leave`, added and removed elements are animated too.
    */
   flip(targets: Element | Iterable<Element>, mutate: () => void, opts: FlipOptions = {}): Playback {
-    const list = 'style' in targets ? [targets as Element] : Array.from(targets as Iterable<Element>);
+    const read = () => ('style' in targets ? [targets as Element] : Array.from(targets as Iterable<Element>));
     const { duration = 300, ease, spring, scale = true } = opts;
+    const enter = hiddenState(opts.enter);
+    const leave = hiddenState(opts.leave);
+    const timing = { duration, ...(ease !== undefined && { ease }), ...(spring && { spring }) };
+    if (this.leaving.size) this.finishLeaving(read());
+    const list = read();
     const before = list.map((el) => {
       const target = el as unknown as StyleTarget;
       const now: Box = {
@@ -389,13 +454,34 @@ export class Noctide {
         scaleX: this.get(target, 'scaleX'),
         scaleY: this.get(target, 'scaleY'),
       };
-      return { el, target, now, rect: el.getBoundingClientRect() };
+      const rect = el.getBoundingClientRect();
+      const { offsetWidth: width = rect.width, offsetHeight: height = rect.height } = el as HTMLElement;
+      return { el, target, now, rect, width, height, parent: el.parentNode };
     });
     mutate();
 
+    // The values an element returns to, even if it is halfway through entering.
+    const resting = (el: Element, state: HiddenState): Props => {
+      const prev = this.fades.get(el);
+      const pending = prev && (prev.run.reason === null || prev.run.reason === 'cancelled');
+      const target = el as unknown as StyleTarget;
+      return Object.fromEntries(
+        Object.keys(state).map((p) => [p, (pending ? prev.rest[p] : undefined) ?? this.get(target, p)]),
+      );
+    };
     const moved: { el: Element; rest: Box }[] = [];
+    const removed: ((typeof before)[number] & { parent: ParentNode; rest: Props })[] = [];
+    const entered: { el: Element; rest: Props }[] = [];
     const par: Cue[] = [];
-    for (const { el, target, now, rect: a } of before) {
+    for (const item of before) {
+      const { el, target, now, rect: a, parent } = item;
+      const prev = this.flips.get(el);
+      const pending = prev && (prev.run.reason === null || prev.run.reason === 'cancelled');
+      const rest = pending ? prev.rest : now;
+      if (leave && el.isConnected === false && parent && parent.isConnected !== false && a.width && a.height) {
+        removed.push({ ...item, parent, rest: { ...rest, ...resting(el, leave) } });
+        continue;
+      }
       const b = el.getBoundingClientRect();
       if (!a.width || !a.height || !b.width || !b.height) continue;
       const dx = a.left + a.width / 2 - (b.left + b.width / 2);
@@ -404,9 +490,6 @@ export class Noctide {
       const sy = scale ? a.height / b.height : 1;
       if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5 && Math.abs(sx - 1) < 0.001 && Math.abs(sy - 1) < 0.001) continue;
 
-      const prev = this.flips.get(el);
-      const pending = prev && (prev.run.reason === null || prev.run.reason === 'cancelled');
-      const rest = pending ? prev.rest : now;
       const from: Props = { x: now.x + dx, y: now.y + dy };
       const to: Props = { x: rest.x, y: rest.y };
       for (const [prop, ratio] of [
@@ -419,11 +502,61 @@ export class Noctide {
         to[prop] = rest[prop];
       }
       moved.push({ el, rest });
-      par.push({ actor: target, from, to, duration, ...(ease !== undefined && { ease }), ...(spring && { spring }) });
+      par.push({ actor: target, from, to, ...timing });
     }
+
+    if (enter) {
+      const old = new Set(list);
+      for (const el of read()) {
+        if (old.has(el) || el.isConnected === false) continue;
+        const box = el.getBoundingClientRect();
+        if (!box.width || !box.height) continue;
+        const rest = resting(el, enter);
+        entered.push({ el, rest });
+        par.push({ actor: el as unknown as StyleTarget, from: { ...enter }, to: { ...rest }, ...timing });
+      }
+    }
+
+    // Only after every new box is measured, so these elements can't affect them.
+    const exits = removed.map(({ el, target, now, rect, width, height, parent, rest }) => {
+      // The current position is repeated to hold it, in case the element was still moving.
+      par.push({ actor: target, to: { ...now, ...leave }, ...timing });
+      return { el, done: this.keep(el as HTMLElement, parent, rect, width, height, rest) };
+    });
+
     const run = this.play({ par }, opts);
     for (const { el, rest } of moved) this.flips.set(el, { rest, run });
+    for (const { el, rest } of entered) this.fades.set(el, { rest, run });
+    for (const { done } of exits) void run.finished.then(done);
     return run;
+  }
+
+  /** Shows a removed element until `done` is called, then restores its values. */
+  private keep(el: HTMLElement, parent: Node, box: DOMRect, width: number, height: number, rest: Props): () => void {
+    const remove = overlay(el, parent, box, width, height);
+    const done = () => {
+      // An older run must not end a newer exit of the same element.
+      if (this.leaving.get(el)?.done !== done) return;
+      this.leaving.delete(el);
+      remove();
+      const id = this.ids.get(el);
+      const a = id === undefined ? undefined : this.actors.get(id);
+      if (id === undefined || !a) return;
+      this.disown(id);
+      Object.assign(a.state, rest);
+      a.velocity = {};
+      this.render(a);
+    };
+    this.leaving.set(el, { parent, done });
+    return done;
+  }
+
+  /** Removes elements still leaving from these lists, so a new change starts from a clean DOM. */
+  private finishLeaving(list?: Element[]): void {
+    const parents = new Set(list?.map((el) => el.parentNode));
+    for (const [el, { parent, done }] of this.leaving) {
+      if (!list || list.includes(el) || parents.has(parent as ParentNode)) done();
+    }
   }
 
   play(cue: Cue, opts: { layer?: Layer; signal?: AbortSignal; hold?: boolean } = {}): Playback {
@@ -564,6 +697,7 @@ export class Noctide {
 
   /** Register actors before calling. */
   restore(snap: Snapshot): void {
+    this.finishLeaving();
     this.cancelAll();
     this.release();
     for (const [id, a] of this.actors) {
@@ -598,6 +732,7 @@ export class Noctide {
   }
 
   destroy(): void {
+    this.finishLeaving();
     this.cancelAll();
     this.release();
     this.ids.clear();

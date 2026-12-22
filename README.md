@@ -83,9 +83,17 @@ noctide.onScroll(article, {
 
 // Animate a layout change (FLIP)
 noctide.flip(list.children, () => list.append(list.firstElementChild!));
+
+// Also animate added and removed elements
+noctide.flip(list.children, () => item.remove(), { enter: true, leave: true });
 ```
 
-The change passed to `flip` must be synchronous (in React, use `flushSync`). Added and removed elements are not animated.
+The change passed to `flip` must be synchronous (in React, use `flushSync`).
+
+`enter` and `leave` are off by default. `true` fades and scales from `{ opacity: 0, scale: 0.9 }`, or pass your own values, such as `{ opacity: 0, x: -40 }`.
+
+- `enter` needs a live collection, such as `list.children`.
+- A removed element stays in its parent, with `position: absolute`, until the animation ends or the next `flip` on that list.
 
 ## More
 
