@@ -95,6 +95,25 @@ The change passed to `flip` must be synchronous (in React, use `flushSync`).
 - `enter` needs a live collection, such as `list.children`.
 - A removed element stays in its parent, with `position: absolute`, until the animation ends or the next `flip` on that list.
 
+## Drag
+
+```ts
+const stop = noctide.drag(card, {
+  bounds: board,
+  snap: true,
+  onEnd: ({ x, y, vx, vy }) => console.log(x, y, vx, vy),
+});
+
+stop(); // remove the listeners
+```
+
+Works with mouse, touch and pen. The element moves through `x` and `y`.
+
+- `axis: 'x'` or `'y'` locks the other one.
+- `bounds` keeps it inside another element.
+- `snap: true` springs it back on release, or pass a spring config.
+- `onStart`, `onMove` and `onEnd` receive the position and the speed in px per second.
+
 ## More
 
 - **Effects:** `shake`, `float` and `breathe`, or your own with `noctide.defineFx()`

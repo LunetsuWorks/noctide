@@ -1,4 +1,5 @@
 import { colorString, convertUnit, cssName, readColorCss, readCss, readLenCss, toKebab } from './css.js';
+import { attachDrag, type DragOptions } from './drag.js';
 import type { Ease } from './ease.js';
 import { BUILTIN_FX } from './fx.js';
 import type { SpringConfig } from './spring.js';
@@ -153,6 +154,7 @@ export class Noctide {
   private readonly fades = new WeakMap<Element, { rest: Props; run: Playback }>();
   /** Removed elements that are still animating out. */
   private readonly leaving = new Map<Element, { parent: Node; done: () => void }>();
+  private readonly drags = new Map<Element, () => void>();
   private frame = 0;
   private last = 0;
 
@@ -559,6 +561,40 @@ export class Noctide {
     }
   }
 
+  /** Lets the pointer move `el` through its `x` and `y`. Returns the function that stops it. */
+  drag(el: Element, opts: DragOptions = {}): () => void {
+    if (!el) throw new Error('Invalid element (did querySelector find anything?)');
+    this.drags.get(el)?.();
+    if (opts.signal?.aborted) return () => {};
+    const target = el as unknown as StyleTarget;
+    const layer = opts.layer ?? 'ui';
+    const detach = attachDrag(
+      el as HTMLElement,
+      {
+        position: () => ({ x: this.get(target, 'x'), y: this.get(target, 'y') }),
+        move: (to) => void this.play({ actor: target, to }, { layer }),
+        spring: (to, velocity, spring) => {
+          // The spring starts with the speed of the pointer.
+          const a = this.actors.get(this.ids.get(target)!);
+          if (a) Object.assign(a.velocity, velocity);
+          const run = this.play({ actor: target, to, spring }, { layer });
+          return () => run.reason === null;
+        },
+        error: (err) => this.onError(err, 'drag'),
+      },
+      opts,
+    );
+    const stop = () => {
+      if (this.drags.get(el) !== stop) return;
+      this.drags.delete(el);
+      opts.signal?.removeEventListener('abort', stop);
+      detach();
+    };
+    this.drags.set(el, stop);
+    opts.signal?.addEventListener('abort', stop, { once: true });
+    return stop;
+  }
+
   play(cue: Cue, opts: { layer?: Layer; signal?: AbortSignal; hold?: boolean } = {}): Playback {
     this.prune();
     const pending = new Map<StyleTarget, string>();
@@ -732,6 +768,7 @@ export class Noctide {
   }
 
   destroy(): void {
+    for (const stop of [...this.drags.values()]) stop();
     this.finishLeaving();
     this.cancelAll();
     this.release();

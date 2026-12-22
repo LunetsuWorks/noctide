@@ -688,6 +688,56 @@ async function main() {
     throws(() => make().flip(nodes, () => (changed = true), { leave: { width: 0 } as never }), 'invalid hidden state');
     ok(!changed, 'and nothing changes');
   }
+  {
+    const listeners = new Map<string, (e: unknown) => void>();
+    const el = Object.assign(fake(), {
+      addEventListener: (type: string, fn: (e: unknown) => void) => listeners.set(type, fn),
+      removeEventListener: (type: string) => listeners.delete(type),
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 100, bottom: 50 }),
+    });
+    const bounds = { getBoundingClientRect: () => ({ left: -20, top: -20, right: 300, bottom: 200 }) };
+    const fire = (type: string, clientX: number, clientY: number, timeStamp: number) =>
+      listeners.get(type)?.({ type, clientX, clientY, timeStamp, pointerId: 1, button: 0, preventDefault: () => {} });
+    const m = make();
+    const at = () => [m.get(el, 'x'), m.get(el, 'y')].join();
+
+    let speed = 0;
+    let stop = m.drag(el as never, { bounds: bounds as never, onEnd: (s) => (speed = s.vx) });
+    ok(el.css['touch-action'] === 'none', 'drag takes over touch');
+    fire('pointerdown', 10, 10, 0);
+    fire('pointermove', 60, 40, 100);
+    ok(at() === '50,30', 'follows the pointer');
+    fire('pointermove', -500, 900, 200);
+    ok(at() === '-20,150', 'stays inside bounds');
+    fire('pointermove', 100, 10, 300);
+    fire('pointerup', 100, 10, 310);
+    ok(at() === '90,0' && speed > 0, 'stays where released and reports speed');
+    stop();
+    ok(!listeners.size && el.css['touch-action'] === undefined, 'stop detaches and restores');
+
+    stop = m.drag(el as never, { axis: 'x', snap: true });
+    fire('pointerdown', 0, 0, 0);
+    fire('pointermove', 40, 40, 16);
+    ok(at() === '130,0', 'axis lock');
+    fire('pointerup', 40, 40, 20);
+    m.update(16);
+    ok(m.get(el, 'x') > 130, 'the spring keeps the pointer speed');
+    fire('pointerdown', 0, 0, 40);
+    const held = m.get(el, 'x');
+    m.update(100);
+    ok(m.get(el, 'x') === held, 'grabbing stops the spring');
+    fire('pointerup', 0, 0, 500);
+    m.update(5000);
+    ok(at() === '90,0', 'snaps back to the first place');
+
+    m.destroy();
+    ok(!listeners.size, 'destroy detaches');
+    const abort = new AbortController();
+    const other = make();
+    other.drag(el as never, { signal: abort.signal });
+    abort.abort();
+    ok(!listeners.size, 'signal detaches');
+  }
   console.log(`OK: ${passed} checks`);
 }
 main().catch((e) => {
