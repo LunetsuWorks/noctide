@@ -1,7 +1,7 @@
 {
   "name": "noctide",
   "version": "0.10.0",
-  "description": "Zero-dependency TypeScript animation engine: scenes as data, skip, save/restore and springs.",
+  "description": "A TypeScript animation library for the web, with no runtime dependencies.",
   "type": "module",
   "license": "MIT",
   "homepage": "https://lunetsuworks.com",

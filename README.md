@@ -1,6 +1,6 @@
 # Noctide
 
-A TypeScript animation engine for the web, with no runtime dependencies.
+A TypeScript animation library for the web, with no runtime dependencies.
 
 > Noctide is in early development (0.x). The API may change between versions.
 
