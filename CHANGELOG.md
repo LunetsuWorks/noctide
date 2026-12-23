@@ -20,4 +20,4 @@
 
 ## 0.8.0 - 2026-12-22
 
-- First version published on npm.
+- First version published to npm.
