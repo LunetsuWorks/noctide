@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.2 - 2026-12-24
+
+### Changed
+
+- Maintenance release. No API changes.
+
 ## 0.10.1 - 2026-12-23
 
 ### Changed
