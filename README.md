@@ -4,6 +4,8 @@ A TypeScript animation library for the web, with no runtime dependencies.
 
 > Noctide is in early development (0.x). The API may change between versions.
 
+[Documentation](https://lunetsuworks.com/projects/tools/noctide/docs/)
+
 ## Install
 
 ```bash
