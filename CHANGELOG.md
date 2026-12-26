@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `rope()`: ropes, chains and tails that fall and swing.
+- `reach()`: two-joint inverse kinematics for limbs built from nested elements.
+- `aim()`, `chain()`, `pivot()`, `pose()` `toLocal()`, `flat()` and `pointsFrom()`, with angle limits and SVG support.
+
 ## 0.10.2 - 2026-12-24
 
 ### Changed

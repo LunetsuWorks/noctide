@@ -116,6 +116,62 @@ Works with mouse, touch and pen. The element moves through `x` and `y`.
 - `snap: true` springs it back on release, or pass a spring config.
 - `onStart`, `onMove` and `onEnd` receive the position and the speed in px per second.
 
+## Reach
+
+Bring the tip of a two-part limb to a point, such as a hand to an object or a foot to the floor. The limb is two nested elements: the outer one turns around `root` and the inner one around `joint`.
+
+```ts
+import { reach } from 'noctide';
+
+const arm = { root: { x: 0, y: 0 }, joint: { x: -40, y: 60 }, tip: { x: -30, y: 130 } };
+const pose = reach(arm, { x: 50, y: 80 });
+
+noctide.play({
+  par: [
+    { actor: shoulder, to: { rotate: pose.root } },
+    { actor: elbow, to: { rotate: pose.joint } },
+  ],
+});
+```
+
+Set each element's `transform-origin` to its joint. The points describe the rest pose, before any rotation.
+
+### Other helpers
+
+- `aim(origin, tip, target)`: the angle for a single part, such as an eye, an arrow or a turret.
+- `chain(points, target)`: any number of segments, for tails and ropes.
+- `pivot(element, point)`: sets `transform-origin` from a point, so you don't have to in CSS.
+- `pose(elements, angles, options)`: a cue that animates the angles with `play`.
+- `toLocal(point, matrix)`: converts a target when a parent is scaled, turned or mirrored.
+
+- `flat(limb, result)`: use `reach` with two sibling elements (their own joint as `transform-origin`).
+- `pointsFrom(markers, space)`: reads joint positions from small elements placed at the joints.
+
+`reach` and `chain` accept angle limits. `chain` keeps both ends where you put them (the first point and the target); it does not simulate gravity.
+
+`reach` takes two segments; use `chain` for more. Everything here is 2D.
+
+## Rope
+
+Ropes, chains, cables and tails that fall and swing. `rope` only computes points; you draw them with SVG, canvas or elements.
+
+```ts
+import { rope } from 'noctide';
+
+const cable = rope(points, { pin: [0, points.length - 1] });
+let last = performance.now();
+requestAnimationFrame(function frame(now) {
+  cable.step(now - last);
+  last = now;
+  draw(cable.points);
+  requestAnimationFrame(frame);
+});
+```
+
+With one element per link, `segments(cable.points)` gives each one its `x`, `y`, `angle` and `length`. `x` and `y` are the middle of the link, so place each element with its centre at the container’s top-left corner (negative margins of half its size) and keep the default `transform-origin`.
+
+It runs on your own loop, so pausing a Noctide run does not pause it: stop calling `step`. There are no collisions.
+
 ## More
 
 - **Effects:** `shake`, `float` and `breathe`, or your own with `noctide.defineFx()`

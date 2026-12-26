@@ -27,7 +27,7 @@
   "sideEffects": false,
   "scripts": {
     "build": "tsc",
-    "test": "tsc && node dist/test/engine.test.js",
+    "test": "tsc && node dist/test/engine.test.js && node dist/test/reach.test.js && node dist/test/rope.test.js",
     "prepublishOnly": "npm test"
   },
   "devDependencies": {
