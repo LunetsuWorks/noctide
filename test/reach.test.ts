@@ -1,4 +1,4 @@
-import { reach, aim, chain, toLocal, pose, flat, type Limb, type Point } from '../src/index.js';
+import { reach, aim, chain, toLocal, pose, flat, type Limb, type Point } from '../src/reach.js';
 
 let passed = 0;
 function ok(cond: unknown, msg: string): void {
@@ -14,15 +14,19 @@ const turn = (p: Point, around: Point, deg: number): Point => {
   return { x: around.x + x * Math.cos(a) - y * Math.sin(a), y: around.y + x * Math.sin(a) + y * Math.cos(a) };
 };
 /** Where the tip ends up with nested CSS rotations. */
-const tipAfter = (l: Limb, r: { root: number; joint: number }) =>
-  turn(turn(l.tip, l.joint, r.joint), l.root, r.root);
+const tipAfter = (l: Limb, r: { root: number; joint: number }) => turn(turn(l.tip, l.joint, r.joint), l.root, r.root);
 
 const arm: Limb = { root: { x: 0, y: 0 }, joint: { x: -40, y: 60 }, tip: { x: -30, y: 130 } };
 
 const rest = reach(arm, arm.tip);
 ok(near(rest.root, 0) && near(rest.joint, 0) && rest.reached, 'the rest pose needs no rotation');
 
-for (const target of [{ x: 50, y: 80 }, { x: -90, y: 20 }, { x: 0, y: -100 }, { x: 70, y: -10 }]) {
+for (const target of [
+  { x: 50, y: 80 },
+  { x: -90, y: 20 },
+  { x: 0, y: -100 },
+  { x: 70, y: -10 },
+]) {
   const r = reach(arm, target);
   const end = tipAfter(arm, r);
   ok(r.reached && near(end.x, target.x) && near(end.y, target.y), `tip reaches ${target.x},${target.y}`);
@@ -50,7 +54,11 @@ ok(threw, 'a part without length throws');
 ok(near(aim({ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 0, y: 5 }), 90), 'aim turns toward the target');
 
 const tail: Point[] = [0, 1, 2, 3, 4].map((i) => ({ x: i * 40, y: 0 }));
-for (const target of [{ x: 60, y: 90 }, { x: 100, y: 0 }, { x: -50, y: -60 }]) {
+for (const target of [
+  { x: 60, y: 90 },
+  { x: 100, y: 0 },
+  { x: -50, y: -60 },
+]) {
   const c = chain(tail, target);
   // walk the nested rotations the way CSS applies them
   let pts = tail.map((p) => ({ ...p }));
@@ -70,8 +78,16 @@ ok(cue.par.length === 2, 'pose builds one animation per element');
 const stiff = reach({ ...arm, limits: { joint: [-10, 10] } }, { x: 50, y: 80 });
 ok(!stiff.reached && Math.abs(stiff.joint) <= 10, 'reach keeps the joint inside its limits');
 
-const bent = chain(tail, { x: 60, y: 90 }, 50, tail.slice(1).map(() => [-20, 20] as const));
-ok(bent.turns.every((v) => Math.abs(v) <= 20 + 1e-9), 'chain keeps every joint inside its limits');
+const bent = chain(
+  tail,
+  { x: 60, y: 90 },
+  50,
+  tail.slice(1).map(() => [-20, 20] as const),
+);
+ok(
+  bent.turns.every((v) => Math.abs(v) <= 20 + 1e-9),
+  'chain keeps every joint inside its limits',
+);
 
 const turns = reach(arm, { x: 50, y: 80 });
 const [upperKeys, lowerKeys] = flat(arm, turns);
@@ -81,7 +97,10 @@ const attached = lowerKeys.rotate.every((_, i) => {
 });
 ok(attached, 'flat keeps sibling elements attached on every keyframe');
 
-const wide = reach({ root: { x: 0, y: 0 }, joint: { x: 50, y: 0 }, tip: { x: 100, y: 0 }, limits: { root: [90, 270] } }, { x: -80, y: -60 });
+const wide = reach(
+  { root: { x: 0, y: 0 }, joint: { x: 50, y: 0 }, tip: { x: 100, y: 0 }, limits: { root: [90, 270] } },
+  { x: -80, y: -60 },
+);
 ok(wide.root >= 90 && wide.root <= 270, 'limits work past 180 degrees');
 
 console.log(`reach: ${passed} checks passed`);

@@ -80,7 +80,14 @@ export function reach({ root, joint, tip, bend, limits }: Limb, target: Point): 
     second = degrees(angle(spin(joint, root, first), target) - angle(joint, tip) - (first * Math.PI) / 180);
   }
   const held = clamp(second, limits?.joint);
-  return { root: first, joint: held, reached: out && Math.abs(Math.sin(((first - free.root) * Math.PI) / 360)) < 1e-9 && Math.abs(Math.sin(((held - free.joint) * Math.PI) / 360)) < 1e-9 };
+  return {
+    root: first,
+    joint: held,
+    reached:
+      out &&
+      Math.abs(Math.sin(((first - free.root) * Math.PI) / 360)) < 1e-9 &&
+      Math.abs(Math.sin(((held - free.joint) * Math.PI) / 360)) < 1e-9,
+  };
 }
 
 /** Degrees that turn a single element around `origin` so that `tip` points at `target`. */
@@ -270,6 +277,13 @@ export function pointsFrom(markers: readonly Element[], space: Element): Point[]
   const x = probe(100, 0);
   const y = probe(0, 100);
   el.style.position = position;
-  const matrix = { a: (x.x - o.x) / 100, b: (x.y - o.y) / 100, c: (y.x - o.x) / 100, d: (y.y - o.y) / 100, e: o.x, f: o.y };
+  const matrix = {
+    a: (x.x - o.x) / 100,
+    b: (x.y - o.y) / 100,
+    c: (y.x - o.x) / 100,
+    d: (y.y - o.y) / 100,
+    e: o.x,
+    f: o.y,
+  };
   return markers.map((m) => toLocal(centre(m), matrix));
 }

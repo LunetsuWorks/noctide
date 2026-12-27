@@ -1,10 +1,9 @@
 export * from './engine.js';
 export * from './types.js';
-export * from './cinema.js';
-export { rope, segments, type Rope, type RopeOptions } from './rope.js';
-export { reach, aim, chain, toLocal, pivot, pose, flat, pointsFrom, type Range, type Limb, type Point, type Reach, type Chain, type Matrix } from './reach.js';
+export { stagger } from './stagger.js';
+export { splitText, type Split, graphemes } from './split.js';
+export { bind } from './bind.js';
 export type { SpringConfig } from './spring.js';
 export type { Playback } from './playback.js';
 export type { DragOptions, DragState } from './drag.js';
 export { EASES, type Ease } from './ease.js';
-export { graphemes, type TypeOptions } from './typewriter.js';

@@ -1,4 +1,4 @@
-import { rope, segments } from '../src/index.js';
+import { rope, segments } from '../src/rope.js';
 
 let passed = 0;
 function ok(cond: unknown, msg: string): void {
@@ -35,19 +35,28 @@ bridge.release(2);
 run(bridge, 500, 1000 / 60);
 ok(bridge.points[2]!.y !== 60, 'a released point moves again');
 
-const coiled = rope(line.map(() => ({ x: 0, y: 0 })), { length: 25 });
+const coiled = rope(
+  line.map(() => ({ x: 0, y: 0 })),
+  { length: 25 },
+);
 run(coiled, 4000, 1000 / 60);
 ok(coiled.points[4]!.y > 90 && worstStretch(coiled) < 2, 'a coiled rope unrolls');
 
 let threw = false;
 try {
-  rope([{ x: 0, y: 0 }, { x: 0, y: 0 }]);
+  rope([
+    { x: 0, y: 0 },
+    { x: 0, y: 0 },
+  ]);
 } catch {
   threw = true;
 }
 ok(threw, 'overlapping points need a length');
 
-const [link] = segments([{ x: 0, y: 0 }, { x: 0, y: 10 }]);
+const [link] = segments([
+  { x: 0, y: 0 },
+  { x: 0, y: 10 },
+]);
 ok(link!.y === 5 && link!.angle === 90 && link!.length === 10, 'segments describes each link');
 
 console.log(`rope: ${passed} checks passed`);

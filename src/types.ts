@@ -38,8 +38,12 @@ export type Fx = (ms: number, params: FxParams) => Offset;
 
 export type CssValue = number | string;
 type Numeric = { [P in NativeProp | `--${string}`]?: number };
+/** A change from the starting value, such as '+=50', '-=10' or '*=2'. */
+export type Relative = `${'+' | '-' | '*'}=${number}`;
 /** Native props and variables are numbers. Other CSS properties also take lengths and colors. */
-export type To = { [P in keyof Numeric]?: number | number[] } & { [css: string]: CssValue | CssValue[] | undefined };
+export type To = { [P in keyof Numeric]?: number | Relative | (number | Relative)[] } & {
+  [css: string]: CssValue | CssValue[] | undefined;
+};
 export type From = Numeric & { [css: string]: CssValue | undefined };
 
 /** A name registered with `actor()`, or the element itself. */
@@ -55,6 +59,18 @@ export interface Timing {
   at?: Position;
   /** Names this cue's start. Letters, digits and _; declare before use. */
   label?: string;
+  /** Runs when playback reaches the start of this cue. Forward only. */
+  onStart?: () => void;
+  /** Runs when the progress of this cue changes, from 0 to 1, in both directions. */
+  onUpdate?: (progress: number) => void;
+  /** Runs when playback reaches the end of this cue. Forward only. */
+  onComplete?: () => void;
+}
+export interface Looping {
+  /** Extra times the group plays. */
+  repeat?: number;
+  /** Every other time, the group plays backwards. */
+  yoyo?: boolean;
 }
 
 export type Cue = Timing &
@@ -72,12 +88,14 @@ export type Cue = Timing &
         /** Replaces duration/ease. */
         spring?: true | SpringConfig;
       }
-    | { seq: Cue[] }
-    | { par: Cue[] }
+    | ({ seq: Cue[] } & Looping)
+    | ({ par: Cue[] } & Looping)
     | { wait: number }
-    | { call: string; arg?: unknown; onSkip?: 'run' | 'omit' }
+    | { call: string | ((context: { skipping: boolean }) => void); arg?: unknown; onSkip?: 'run' | 'omit' }
     | { fx: string; actor: Target; id?: string; duration?: number; params?: FxParams }
     | { stopFx: string; actor: Target }
+    /** A scene registered with defineCue(), by name. */
+    | { cue: string; with?: Record<string, unknown> }
   );
 
 export type EndReason = 'completed' | 'skipped' | 'cancelled' | 'interrupted' | 'reversed';

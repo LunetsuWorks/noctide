@@ -46,6 +46,9 @@ export const knownUnit = (u: string): boolean => UNITS.has(u);
 /** [r, g, b] in 0..255, alpha in 0..1. */
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
+const hue = (h: string) =>
+  parseFloat(h) * (h.endsWith('turn') ? 360 : h.endsWith('grad') ? 0.9 : h.endsWith('rad') ? 180 / Math.PI : 1);
+
 function hslToRgb(h: number, s: number, l: number): number[] {
   const a = s * Math.min(l, 1 - l);
   const f = (n: number) => {
@@ -53,6 +56,34 @@ function hslToRgb(h: number, s: number, l: number): number[] {
     return (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))) * 255;
   };
   return [f(0), f(8), f(4)];
+}
+
+const srgb = (v: number) => (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055) * 255;
+
+/** OKLab to sRGB, 0..255 and possibly out of range. */
+function oklabToRgb(L: number, a: number, b: number): number[] {
+  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  return [
+    srgb(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+    srgb(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+    srgb(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s),
+  ];
+}
+
+/** CIE Lab (D50 white) to sRGB. */
+function labToRgb(L: number, a: number, b: number): number[] {
+  const fy = (L + 16) / 116;
+  const inverse = (f: number) => (f ** 3 > 216 / 24389 ? f ** 3 : (116 * f - 16) / (24389 / 27));
+  const x = inverse(fy + a / 500) * 0.96429567;
+  const y = inverse(fy);
+  const z = inverse(fy - b / 200) * 0.8251046;
+  return [
+    srgb(3.1338561 * x - 1.6168667 * y - 0.4906146 * z),
+    srgb(-0.9787684 * x + 1.9161415 * y + 0.033454 * z),
+    srgb(0.0719453 * x - 0.2289914 * y + 1.4052427 * z),
+  ];
 }
 
 function canvasColor(text: string): string | null {
@@ -69,7 +100,7 @@ function canvasColor(text: string): string | null {
   return a === b ? a : null;
 }
 
-/** Hex, rgb(), hsl(), color(srgb ...), transparent and, in browsers, named colors. */
+/** Hex, rgb(), hsl(), lab(), lch(), oklab(), oklch(), color(srgb ...), transparent and, in browsers, named colors. */
 export function parseColor(text: string, probe = true): number[] | null {
   const t = text.trim().toLowerCase();
   if (t === 'transparent') return [0, 0, 0, 0];
@@ -81,7 +112,7 @@ export function parseColor(text: string, probe = true): number[] | null {
     const v = (i: number) => parseInt(h.slice(i, i + 2), 16);
     return [v(0), v(2), v(4), h.length === 8 ? v(6) / 255 : 1];
   }
-  const fn = /^(rgba?|hsla?|color)\((.*)\)$/.exec(t);
+  const fn = /^(rgba?|hsla?|oklab|oklch|lab|lch|color)\((.*)\)$/.exec(t);
   if (fn) {
     const parts = fn[2]!.split(/[\s,/]+/).filter(Boolean);
     const pct = (p: string, full: number) => (p.endsWith('%') ? (parseFloat(p) / 100) * full : parseFloat(p));
@@ -90,13 +121,20 @@ export function parseColor(text: string, probe = true): number[] | null {
       rgb = parts.slice(0, 3).map((p) => pct(p, 255));
       alpha = parts[3];
     } else if (fn[1]!.startsWith('hsl')) {
-      const h = parts[0] ?? '';
-      const deg = h.endsWith('turn')
-        ? parseFloat(h) * 360
-        : h.endsWith('rad')
-          ? (parseFloat(h) * 180) / Math.PI
-          : parseFloat(h);
+      const deg = hue(parts[0] ?? '');
       rgb = hslToRgb(((deg % 360) + 360) % 360, pct(parts[1] ?? '', 1), pct(parts[2] ?? '', 1));
+      alpha = parts[3];
+    } else if (fn[1] !== 'color') {
+      const ok = fn[1]!.startsWith('ok');
+      const read = (i: number, full: number) => (parts[i] === 'none' ? 0 : pct(parts[i] ?? '', full));
+      const L = read(0, ok ? 1 : 100);
+      if (fn[1]!.endsWith('ch')) {
+        const c = read(1, ok ? 0.4 : 150);
+        const h = ((parts[2] === 'none' ? 0 : hue(parts[2] ?? '')) * Math.PI) / 180;
+        rgb = (ok ? oklabToRgb : labToRgb)(L, c * Math.cos(h), c * Math.sin(h));
+      } else {
+        rgb = (ok ? oklabToRgb : labToRgb)(L, read(1, ok ? 0.4 : 125), read(2, ok ? 0.4 : 125));
+      }
       alpha = parts[3];
     } else {
       if (parts[0] !== 'srgb') return null;

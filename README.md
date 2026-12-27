@@ -6,6 +6,8 @@ A TypeScript animation library for the web, with no runtime dependencies.
 
 [Documentation](https://lunetsuworks.com/projects/tools/noctide/docs/)
 
+Jump to: [Usage](#usage) · [Effects](#effects) · [Text](#text-and-stagger) · [Modules](#modules)
+
 ## Install
 
 ```bash
@@ -53,13 +55,64 @@ noctide.play({
 
 Each animation accepts `from`, `duration`, `delay`, `ease`, `repeat`, `yoyo` and `spring`. Use `at` and `label` to position a step inside a group (`at: 'intro+200'`, `at: '<'`, `at: '>-100'`).
 
+To reuse an animation, write a function that returns it:
+
+```ts
+import type { Cue, Target } from 'noctide';
+
+const crossfade = (out: Target, into: Target, duration = 700): Cue => ({
+  par: [
+    { actor: out, to: { opacity: 0 }, duration },
+    { actor: into, from: { opacity: 0 }, to: { opacity: 1 }, duration },
+  ],
+});
+
+noctide.play(crossfade(first, second));
+```
+
+Register a scene to use it by name, also from JSON. Labels inside it are only visible inside it:
+
+```ts
+noctide.defineCue('pop', ({ actor }: { actor: string }) => ({
+  actor, from: { scale: 0.8, opacity: 0 }, to: { scale: 1, opacity: 1 }, duration: 250,
+}));
+
+noctide.actor('card', document.querySelector('.card')!);
+noctide.play({ seq: [{ cue: 'pop', with: { actor: 'card' } }, { wait: 500 }] });
+```
+
 ## Properties
 
 - Transforms: `x`, `y` (px), `rotate` (degrees), `scale`, `scaleX`, `scaleY`
 - Filters: `blur` (px), `brightness`, `contrast`, `saturate`, `grayscale`, `sepia`
 - `opacity`
 - CSS variables (numbers only)
-- Other CSS lengths and colors, such as `width: '50%'` or `backgroundColor: '#0a84ff'` (`oklch()` and `lab()` are not supported)
+- Other CSS lengths and colors, such as `width: '50%'` or `backgroundColor: '#0a84ff'`, including `lab()` and `oklch()`
+- Strings with numbers inside, such as `clip-path` and `box-shadow`: both values need the same shape
+
+A value can be relative to where it starts: `'+=50'`, `'-=10'` or `'*=2'`.
+
+## Groups and callbacks
+
+```ts
+noctide.play({
+  seq: [
+    { actor: card, to: { x: '+=100' }, duration: 300 },
+    { call: () => console.log('halfway') },
+    { actor: card, to: { rotate: 90 }, duration: 300, onUpdate: (progress) => console.log(progress) },
+  ],
+  repeat: 2,
+  yoyo: true,
+});
+```
+
+`repeat` and `yoyo` work on `seq` and `par` too. Every cue accepts `onStart`, `onUpdate` and `onComplete`. `onStart`, `onComplete` and `call` don't run with `reverse()`. In a `yoyo` group they run again on the way back, in reverse order.
+
+To run code on every frame, paused together with the animations:
+
+```ts
+const stop = noctide.onFrame((dt) => cable.step(dt)); // a rope, see Modules
+```
 
 ## Controls
 
@@ -78,7 +131,10 @@ run.cancel(); // stop where it is
 // Play once when the element enters the viewport
 noctide.onView(card, { actor: card, from: { opacity: 0 }, to: { opacity: 1 }, duration: 400 });
 
-// Tie the animation to the scroll position
+// Play back when it leaves, and again when it returns ('reset' jumps to the start instead, and calls run again)
+noctide.onView(card, { actor: card, to: { x: 40 }, duration: 400 }, { leave: 'reverse' });
+
+// Tie the animation to the scroll position (axis: 'x' for horizontal)
 noctide.onScroll(article, {
   actor: bar, from: { width: '0%' }, to: { width: '100%' }, duration: 1000, ease: 'linear',
 });
@@ -116,12 +172,78 @@ Works with mouse, touch and pen. The element moves through `x` and `y`.
 - `snap: true` springs it back on release, or pass a spring config.
 - `onStart`, `onMove` and `onEnd` receive the position and the speed in px per second.
 
-## Reach
+## Effects
+
+An effect adds `x`, `y`, `rotate` or `scale` on top of an element, without changing its values. It gets the time in ms and returns the offset.
+
+```ts
+noctide.defineFx('float', (ms) => ({ y: Math.sin(ms / 500) * 6 }));
+
+// fades out over its duration
+noctide.defineFx('shake', (ms, { duration = 400 }) => ({
+  x: Math.sin(ms / 12) * 14 * Math.max(0, 1 - ms / duration),
+}));
+
+noctide.play({ fx: 'float', actor: card }); // until { stopFx: 'float', actor: card }
+noctide.play({ fx: 'shake', actor: button, duration: 400 });
+```
+
+## Text and stagger
+
+```ts
+import { Noctide, stagger, splitText, bind } from 'noctide';
+
+const noctide = new Noctide();
+const title = splitText(document.querySelector('h1')!);
+noctide.play(stagger(title.chars, { from: { opacity: 0, y: 24 }, to: { opacity: 1, y: 0 } }, 30));
+// there is also title.words, and title.lines() groups the words by line
+// instead of a gap, stagger also takes (i) => delay in ms
+
+// values of a plain object, or attributes of an SVG element
+const camera = { zoom: 1 };
+bind(noctide, 'camera', camera, ['zoom']);
+noctide.play({ actor: 'camera', to: { zoom: 2 } });
+
+// colors and path data work too, on attributes the element already has
+bind(noctide, 'shape', document.querySelector('path')!, ['d', 'fill']);
+noctide.play({ actor: 'shape', to: { d: 'M0 0L20 40', fill: '#0a84ff' } });
+```
+
+Call `title.revert()` before splitting the same element again.
+
+## Modules
+
+Imported on their own path.
+
+### Typewriter
+
+```ts
+import { typewrite } from 'noctide/typewriter';
+
+typewrite(noctide, element, 'It {wave}floats{/} and {shake}trembles{/}.', { speed: 40 });
+```
+
+`{name}...{/}` adds the class `name` to those characters, so the effect is your CSS. Each of them also gets its position in `--i`. The element gets `noctide-paused` while paused.
+
+```css
+.wave, .shake { position: relative; }
+.wave { animation: wave 1.2s ease-in-out infinite; }
+.shake { animation: shake .25s steps(2) infinite; }
+.wave, .shake { animation-delay: calc(var(--i) * -70ms); }
+@keyframes wave { 50% { top: -.18em; } }
+@keyframes shake {
+  25% { top: .05em; left: -.05em; }
+  75% { top: -.05em; left: .05em; }
+}
+.noctide-paused :is(.wave, .shake) { animation-play-state: paused; }
+```
+
+### Reach
 
 Bring the tip of a two-part limb to a point, such as a hand to an object or a foot to the floor. The limb is two nested elements: the outer one turns around `root` and the inner one around `joint`.
 
 ```ts
-import { reach } from 'noctide';
+import { reach } from 'noctide/reach';
 
 const arm = { root: { x: 0, y: 0 }, joint: { x: -40, y: 60 }, tip: { x: -30, y: 130 } };
 const pose = reach(arm, { x: 50, y: 80 });
@@ -136,7 +258,9 @@ noctide.play({
 
 Set each element's `transform-origin` to its joint. The points describe the rest pose, before any rotation.
 
-### Other helpers
+#### Other helpers
+
+They all come from `noctide/reach`.
 
 - `aim(origin, tip, target)`: the angle for a single part, such as an eye, an arrow or a turret.
 - `chain(points, target)`: any number of segments, for tails and ropes.
@@ -151,12 +275,12 @@ Set each element's `transform-origin` to its joint. The points describe the rest
 
 `reach` takes two segments; use `chain` for more. Everything here is 2D.
 
-## Rope
+### Rope
 
 Ropes, chains, cables and tails that fall and swing. `rope` only computes points; you draw them with SVG, canvas or elements.
 
 ```ts
-import { rope } from 'noctide';
+import { rope, segments } from 'noctide/rope';
 
 const cable = rope(points, { pin: [0, points.length - 1] });
 let last = performance.now();
@@ -170,14 +294,11 @@ requestAnimationFrame(function frame(now) {
 
 With one element per link, `segments(cable.points)` gives each one its `x`, `y`, `angle` and `length`. `x` and `y` are the middle of the link, so place each element with its centre at the container’s top-left corner (negative margins of half its size) and keep the default `transform-origin`.
 
-It runs on your own loop, so pausing a Noctide run does not pause it: stop calling `step`. There are no collisions.
+On your own loop, pausing a Noctide run does not pause it. Call `step` inside `noctide.onFrame()` to pause it with `speed`. There are no collisions.
 
 ## More
 
-- **Effects:** `shake`, `float` and `breathe`, or your own with `noctide.defineFx()`
 - **Commands:** run your own code from a sequence with `noctide.command()`
-- **Typewriter:** `noctide.type(element, text, { speed: 40 })`
-- **Presets:** `enter`, `exit`, `crossfade`, `flash`, `throughBlack`, `impact`, `camera`, `focus`, `stagger`
 - **Save and restore:** `noctide.snapshot()` and `noctide.restore()`, for named actors (`noctide.actor()`)
 - **Reduced motion:** follows `prefers-reduced-motion`
 
@@ -185,7 +306,7 @@ Call `noctide.destroy()` when you no longer need the instance.
 
 ## Browser support
 
-Chrome and Edge 104+, Firefox 72+, Safari 14.1+. The typewriter needs Firefox 125+. So far it has only been tested manually in Chromium.
+Chrome and Edge 104+, Firefox 72+, Safari 14.1+. Before Firefox 125, `typewrite` and `splitText` may split some emoji. So far it has only been tested manually in Chromium.
 
 ## Development
 

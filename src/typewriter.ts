@@ -1,5 +1,9 @@
+import type { Noctide } from './engine.js';
 import { Run } from './run.js';
+import { graphemes } from './split.js';
 import type { Layer } from './types.js';
+
+export { graphemes };
 
 export interface TypeOptions {
   /** Characters per second. */
@@ -20,9 +24,6 @@ const PAUSES: Record<string, number> = {
   ':': 160,
   '—': 160,
 };
-
-/** Splits by grapheme so emoji and accents stay whole. */
-export const graphemes = (text: string): string[] => Array.from(new Intl.Segmenter().segment(text), (s) => s.segment);
 
 export class Typewriter extends Run {
   private index = 0;
@@ -63,17 +64,14 @@ export class Typewriter extends Run {
   }
 }
 
-export type TextFx = 'wave' | 'shake' | undefined;
-
-/** Strips tags like {shake}...{/} and records the effect of each grapheme. */
-export function parseMarkup(raw: string): { text: string; fx: TextFx[] } {
+/** Turns tags like {wave}...{/} into a class name for each grapheme inside. */
+export function parseMarkup(raw: string): { text: string; fx: (string | undefined)[] } {
   let text = '';
-  const stack: TextFx[] = [];
-  const fx: TextFx[] = [];
-  for (const part of raw.split(/(\\[{}]|\{(?:wave|shake|\/)\})/)) {
-    if (part === '{wave}') stack.push('wave');
-    else if (part === '{shake}') stack.push('shake');
-    else if (part === '{/}') stack.pop();
+  const stack: string[] = [];
+  const fx: (string | undefined)[] = [];
+  for (const part of raw.split(/(\\[{}]|\{(?:[a-z][\w-]*|\/)\})/i)) {
+    if (part === '{/}') stack.pop();
+    else if (/^\{[a-z][\w-]*\}$/i.test(part)) stack.push(part.slice(1, -1));
     else {
       const plain = part === '\\{' || part === '\\}' ? part[1]! : part;
       text += plain;
@@ -83,35 +81,21 @@ export function parseMarkup(raw: string): { text: string; fx: TextFx[] } {
   return { text, fx };
 }
 
-// position/top/left work on inline letters without affecting line breaks.
-const TEXT_CSS = `
-.noctide-paused .noctide-wave,.noctide-paused .noctide-shake{animation-play-state:paused!important}
-.noctide-wave{position:relative;animation:noctide-wave 1.2s ease-in-out infinite}
-.noctide-shake{position:relative;animation:noctide-shake .25s steps(2) infinite}
-@keyframes noctide-wave{0%,100%{top:0}50%{top:-.18em}}
-@keyframes noctide-shake{0%,100%{top:0;left:0}25%{top:.05em;left:-.05em}75%{top:-.05em;left:.05em}}`;
-
 /** Renders the full text hidden to avoid reflow, plus a copy for screen readers. */
-export function mountText(box: HTMLElement, text: string, fx: TextFx[] = []): (index: number) => void {
+export function mountText(box: HTMLElement, text: string, fx: (string | undefined)[] = []): (index: number) => void {
   const doc = box.ownerDocument;
   const full = doc.createElement('span');
   full.textContent = text;
   full.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap';
   const visual = doc.createElement('span');
   visual.setAttribute('aria-hidden', 'true');
-  if (fx.some(Boolean) && !doc.getElementById('noctide-text-fx')) {
-    const style = doc.createElement('style');
-    style.id = 'noctide-text-fx';
-    style.textContent = TEXT_CSS;
-    doc.head.appendChild(style);
-  }
   const spans = graphemes(text).map((g, i) => {
     const s = doc.createElement('span');
     s.textContent = g;
     s.style.visibility = 'hidden';
     if (fx[i]) {
-      s.className = `noctide-${fx[i]}`;
-      s.style.animationDelay = `${-i * 70}ms`;
+      s.className = fx[i]!;
+      s.style.setProperty('--i', String(i));
     }
     visual.appendChild(s);
     return s;
@@ -121,4 +105,28 @@ export function mountText(box: HTMLElement, text: string, fx: TextFx[] = []): (i
     const s = spans[i];
     if (s) s.style.visibility = 'visible';
   };
+}
+
+/**
+ * Reveals text one character at a time, in an element or through a callback.
+ * `{name}...{/}` adds the class `name` to those characters, to be styled with your own CSS.
+ * The element gets `noctide-paused` while its layer is paused.
+ */
+export function typewrite(
+  noctide: Noctide,
+  box: HTMLElement | ((index: number) => void),
+  text: string,
+  opts: TypeOptions = {},
+): Typewriter {
+  const marked = parseMarkup(text);
+  const reveal = typeof box === 'function' ? box : mountText(box, marked.text, noctide.reducedMotion ? [] : marked.fx);
+  const run = noctide.adopt(box, (onEnd) => new Typewriter(marked.text, reveal, opts, onEnd));
+  if (typeof box !== 'function') {
+    noctide.follow(box, () => {
+      if (box.isConnected === false) return false;
+      box.classList?.toggle('noctide-paused', noctide.speed[run.layer] === 0);
+      return true;
+    });
+  }
+  return run;
 }

@@ -1,6 +1,16 @@
 import { parseColor } from '../src/css.js';
 import { parseMarkup } from '../src/typewriter.js';
-import { Noctide, camera, graphemes, throughBlack, type Snapshot } from '../src/index.js';
+import { typewrite } from '../src/typewriter.js';
+import { Noctide, graphemes, type Cue, type Snapshot } from '../src/index.js';
+
+// cues built by functions, as a project would write them
+const throughBlack = (overlay: string, command: string): Cue => ({
+  seq: [
+    { actor: overlay, to: { opacity: 1 }, duration: 480 },
+    { call: command },
+    { actor: overlay, to: { opacity: 0 }, duration: 480 },
+  ],
+});
 
 let passed = 0;
 function ok(cond: unknown, msg: string): void {
@@ -30,7 +40,10 @@ const fake = () => {
     },
   };
 };
-const make = () => new Noctide({ autoStart: false, reducedMotion: false });
+const float = (ms: number) => ({ y: Math.sin(ms / 500) * 6 });
+const shake = (ms: number) => ({ x: Math.sin(ms) * 14 });
+const make = () =>
+  new Noctide({ autoStart: false, reducedMotion: false }).defineFx('float', float).defineFx('shake', shake);
 // Minimal CSS.supports stub for Node.
 (globalThis as unknown as { CSS: unknown }).CSS = {
   supports: (n: string) => ['width', 'height', 'background-color', 'line-height'].includes(n),
@@ -47,7 +60,7 @@ async function main() {
       writes++;
       set(k, v);
     };
-    m.actor('a', el);
+    m.actor('a', el).defineFx('float', float);
     m.play({ fx: 'float', actor: 'a' });
     m.update(100);
     m.speed.scene = 0;
@@ -191,7 +204,11 @@ async function main() {
     m.actor('a', el).actor('bg');
     const before = m.snapshot();
     m.play({
-      par: [{ actor: 'a', to: { x: 80 }, duration: 500 }, { fx: 'float', actor: 'a' }, camera({ bg: 0.5 }, { x: 100 })],
+      par: [
+        { actor: 'a', to: { x: 80 }, duration: 500 },
+        { fx: 'float', actor: 'a' },
+        { actor: 'bg', to: { x: -50 }, duration: 500 },
+      ],
     });
     m.update(100);
     const save = JSON.parse(JSON.stringify(m.snapshot())) as Snapshot;
@@ -237,7 +254,7 @@ async function main() {
   {
     const m = make();
     let n = 0;
-    const t = m.type(() => n++, 'Hey. 👩‍👩‍👧', { speed: 100 });
+    const t = typewrite(m, () => n++, 'Hey. 👩‍👩‍👧', { speed: 100 });
     m.update(20);
     ok(n === 2, 'typing');
     m.skip('ui');
@@ -250,7 +267,7 @@ async function main() {
     m.actor('a', fake()).defineFx('bad', () => {
       throw new Error('fx');
     });
-    const t = m.type(() => {}, 'abc', {
+    const t = typewrite(m, () => {}, 'abc', {
       onChar: () => {
         throw new Error('cb');
       },

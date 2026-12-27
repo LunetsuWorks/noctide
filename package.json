@@ -19,6 +19,18 @@
     ".": {
       "types": "./dist/src/index.d.ts",
       "default": "./dist/src/index.js"
+    },
+    "./reach": {
+      "types": "./dist/src/reach.d.ts",
+      "default": "./dist/src/reach.js"
+    },
+    "./rope": {
+      "types": "./dist/src/rope.d.ts",
+      "default": "./dist/src/rope.js"
+    },
+    "./typewriter": {
+      "types": "./dist/src/typewriter.d.ts",
+      "default": "./dist/src/typewriter.js"
     }
   },
   "files": [
@@ -27,7 +39,7 @@
   "sideEffects": false,
   "scripts": {
     "build": "tsc",
-    "test": "tsc && node dist/test/engine.test.js && node dist/test/reach.test.js && node dist/test/rope.test.js",
+    "test": "tsc && node dist/test/engine.test.js && node dist/test/reach.test.js && node dist/test/rope.test.js && node dist/test/extras.test.js && node dist/test/features.test.js",
     "prepublishOnly": "npm test"
   },
   "devDependencies": {

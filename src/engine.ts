@@ -1,11 +1,10 @@
 import { colorString, convertUnit, cssName, readColorCss, readCss, readLenCss, toKebab } from './css.js';
 import { attachDrag, type DragOptions } from './drag.js';
 import type { Ease } from './ease.js';
-import { BUILTIN_FX } from './fx.js';
 import type { SpringConfig } from './spring.js';
-import { compile, Playback, type Host } from './playback.js';
+import { compile, Playback, type Host, type SeedInfo } from './playback.js';
+import { fromTemplate, join, sameShape, toShape } from './shape.js';
 import type { Run } from './run.js';
-import { mountText, parseMarkup, Typewriter, type TypeOptions } from './typewriter.js';
 import {
   DEFAULTS,
   type Cue,
@@ -27,6 +26,11 @@ interface FxState {
   time: number;
   dur?: number;
   layer: Layer;
+}
+/** Extras that `bind()` puts on its target. */
+interface Bound {
+  bound?: ReadonlySet<string>;
+  shapes?: Record<string, string>;
 }
 interface Actor {
   el: StyleTarget | null;
@@ -54,10 +58,17 @@ export interface ViewOptions {
   rootMargin?: string;
   /** Scroll container. Defaults to the viewport. */
   root?: Element | Document | null;
+  /**
+   * What happens when the element leaves. 'reverse' plays back, 'reset' jumps to the start, and calls run again.
+   * Both play again on the next entry. By default it plays only once.
+   */
+  leave?: 'reverse' | 'reset';
   layer?: Layer;
   signal?: AbortSignal;
 }
 export interface ScrollOptions {
+  /** Direction of the scroll. Default 'y'. */
+  axis?: 'x' | 'y';
   /**
    * 'cover' (default): 0 when `el` starts entering, 1 when it has fully left.
    * 'contain': the span where `el` is fully visible, or fills the viewport if taller.
@@ -89,6 +100,14 @@ export interface FlipOptions {
 export type HiddenState = Partial<Record<NativeProp, number>>;
 type Box = Record<'x' | 'y' | 'scaleX' | 'scaleY', number>;
 export type Command = (arg: unknown, ctx: { skipping: boolean }) => void;
+
+/** The computed value as text, for elements in a page. */
+function readText(el: StyleTarget, name: string): string | undefined {
+  if (typeof getComputedStyle !== 'function' || (el as { nodeType?: number }).nodeType !== 1) return undefined;
+  return getComputedStyle(el as unknown as Element)
+    .getPropertyValue(name)
+    .trim();
+}
 
 function hiddenState(option: boolean | HiddenState | undefined): HiddenState | undefined {
   if (!option) return undefined;
@@ -138,14 +157,16 @@ export class Noctide {
 
   private readonly actors = new Map<string, Actor>();
   private readonly commands = new Map<string, Command>();
-  private readonly fxLib = new Map<string, Fx>(Object.entries(BUILTIN_FX));
+  private readonly cues = new Map<string, (params: any) => Cue>();
+  private readonly fxLib = new Map<string, Fx>();
   private readonly runs = new Set<Run>();
   private readonly owners = new Map<string, Playback>();
   private readonly dirty = new Set<Actor>();
   private readonly auto: boolean;
   private readonly onError: (error: unknown, source: string) => void;
-  private readonly texts = new Map<HTMLElement, Layer>();
-  private readonly writers = new WeakMap<object, Typewriter>();
+  /** Told about speed changes, until they return false. */
+  private readonly followers = new Map<object, () => boolean>();
+  private readonly keyed = new WeakMap<object, Run>();
   private readonly ids = new Map<StyleTarget, string>();
   private nextId = 0;
   /** Where each flipped element rests, kept while its flip is unfinished. */
@@ -155,14 +176,15 @@ export class Noctide {
   /** Removed elements that are still animating out. */
   private readonly leaving = new Map<Element, { parent: Node; done: () => void }>();
   private readonly drags = new Map<Element, () => void>();
+  private readonly loops = new Set<{ fn: (dt: number) => void; layer: Layer }>();
   private frame = 0;
   private last = 0;
 
   constructor(opts: EngineOptions = {}) {
     this.onError = opts.onError ?? ((err, name) => console.error(`[noctide] error in "${name}"`, err));
-    // Text CSS animations bypass update(), so pausing must apply on assignment.
+    // Followers such as text CSS animations bypass update(), so pausing applies on assignment.
     const values: Record<Layer, number> = { scene: 1, ui: 1 };
-    const sync = () => this.syncText();
+    const sync = () => this.syncSpeed();
     this.speed = {
       get scene() {
         return values.scene;
@@ -223,7 +245,7 @@ export class Noctide {
       fx: new Map(),
       cache: new Map(),
       seeded: new Set(),
-      units: {},
+      units: { ...(el as Bound | null)?.shapes },
       anon,
     };
     this.actors.set(id, a);
@@ -260,9 +282,10 @@ export class Noctide {
   }
 
   /** Reads the starting value. For lengths, returns the stored unit. */
-  private seed(id: string, prop: Prop, css?: { unit?: string }): string | undefined {
+  private seed(id: string, prop: Prop, css?: SeedInfo): string | undefined {
     const a = this.actors.get(id);
     if (!a) return css?.unit;
+    if (css?.shape) return this.seedShape(a, prop.slice(0, prop.lastIndexOf('~')), css.shape);
     if (!Object.hasOwn(DEFAULTS, prop) && !prop.startsWith('--')) {
       if (!prop.includes('#')) return this.seedLength(a, prop, css?.unit);
       this.seedColor(a, prop.slice(0, prop.indexOf('#')));
@@ -281,6 +304,25 @@ export class Noctide {
     }
     for (const [k, v] of Object.entries(found)) a.state[k as Prop] ??= v;
     return undefined;
+  }
+
+  private seedShape(a: Actor, name: string, next: NonNullable<SeedInfo['shape']>): string {
+    const saved = a.units[name];
+    if (saved === next.template) return saved;
+    const wanted = fromTemplate(next.template, next.to);
+    let current = saved ? fromTemplate(saved, []) : null;
+    if (current) current.values = current.text.slice(1).map((_, i) => a.state[`${name}~${i}`]!);
+    if (!current && a.el) {
+      const css = a.cache.get(name) ?? readText(a.el, name);
+      current = css ? toShape(css) : null;
+    }
+    const usable = current && sameShape(current, wanted) ? current : null;
+    if (!usable && !next.from) {
+      this.onError(new Error(`the current value of "${name}" has another shape; set "from"`), `css:${name}`);
+    }
+    for (const key of Object.keys(a.state)) if (key.startsWith(`${name}~`)) delete a.state[key];
+    (usable ?? wanted).values.forEach((v, i) => (a.state[`${name}~${i}`] = v));
+    return (a.units[name] = next.template);
   }
 
   private seedColor(a: Actor, name: string): void {
@@ -339,16 +381,40 @@ export class Noctide {
     this.commands.set(name, fn);
     return this;
   }
+  /**
+   * Registers a scene by name, to be used as { cue: name, with: params }, also from JSON.
+   * It is built each time it is played.
+   */
+  defineCue<P = Record<string, unknown>>(name: string, fn: (params: P) => Cue): this {
+    this.cues.set(name, fn);
+    return this;
+  }
   defineFx(name: string, fn: Fx): this {
     this.fxLib.set(name, fn);
     return this;
+  }
+
+  /**
+   * Calls `fn` on every frame, after the animations are applied, with the elapsed milliseconds.
+   * Follows `speed`, so it pauses with its layer. Returns a function that stops it.
+   */
+  onFrame(fn: (dt: number) => void, layer: Layer = 'scene'): () => void {
+    const loop = { fn, layer };
+    this.loops.add(loop);
+    this.wake();
+    return () => void this.loops.delete(loop);
   }
 
   get(target: Target, prop: Prop): number {
     const pending = new Map<StyleTarget, string>();
     const id = this.resolve(target, pending);
     for (const [el, newId] of pending) this.register(newId, el, {}, true);
-    const p = Object.hasOwn(DEFAULTS, prop) || prop.startsWith('--') ? prop : toKebab(prop);
+    const bound = (this.actors.get(id)?.el as Bound | null | undefined)?.bound;
+    const p = bound?.has(prop)
+      ? `--${prop}`
+      : Object.hasOwn(DEFAULTS, prop) || prop.startsWith('--')
+        ? prop
+        : toKebab(prop);
     this.seed(id, p);
     return this.value(id, p);
   }
@@ -364,21 +430,49 @@ export class Noctide {
   onView(el: Element, cue: Cue, opts: ViewOptions = {}): Playback {
     if (!el) throw new Error('Invalid element (did querySelector find anything?)');
     if (typeof IntersectionObserver !== 'function') return this.play(cue, opts);
-    const { threshold = 0, rootMargin, root } = opts;
+    const { threshold = 0, rootMargin, root, leave } = opts;
     let run: Playback | undefined;
+    let inside = false;
+    const stop = () => observer.disconnect();
+    const watch = () =>
+      void run!.finished.then((reason) => {
+        if (!leave || reason === 'cancelled' || reason === 'interrupted') stop();
+      });
+    const toward = (direction: 1 | -1) => {
+      const ended = run!.reason;
+      run!.toward(direction);
+      if (ended && !run!.reason) watch();
+    };
     // Created before play() so invalid options throw without side effects.
     const observer = new IntersectionObserver(
       (entries) => {
-        if (!entries.some((e) => e.isIntersecting && e.intersectionRatio >= threshold - 0.001)) return;
-        observer.disconnect();
-        run?.resume();
+        const entry = entries[entries.length - 1]!;
+        if (entry.isIntersecting && entry.intersectionRatio >= threshold - 0.001) {
+          if (inside) return;
+          inside = true;
+          if (!leave) stop();
+          toward(1);
+        } else if (leave && inside && !entry.isIntersecting) {
+          inside = false;
+          toward(-1);
+          if (leave === 'reset') {
+            run!.skip();
+            run!.rewind();
+          }
+          this.flush();
+        }
       },
-      { threshold, ...(rootMargin !== undefined && { rootMargin }), ...(root !== undefined && { root }) },
+      {
+        threshold: leave ? [0, threshold] : threshold,
+        ...(rootMargin !== undefined && { rootMargin }),
+        ...(root !== undefined && { root }),
+      },
     );
     run = this.play(cue, { ...opts, hold: true });
     if (run.held) {
       observer.observe(el);
-      void run.finished.then(() => observer.disconnect());
+      opts.signal?.addEventListener('abort', stop, { once: true });
+      watch();
     }
     return run;
   }
@@ -389,8 +483,9 @@ export class Noctide {
    */
   onScroll(el: Element, cue: Cue, opts: ScrollOptions = {}): Playback {
     if (!el) throw new Error('Invalid element (did querySelector find anything?)');
-    const { range = 'cover', root } = opts;
-    const box = root && 'clientHeight' in root ? root : undefined;
+    const { range = 'cover', root, axis = 'y' } = opts;
+    const x = axis === 'x';
+    const box = root && (x ? 'clientWidth' : 'clientHeight') in root ? (root as Element) : undefined;
     const win = typeof window === 'object' ? window : undefined;
     const target = box ?? win;
     const run = this.play(cue, { ...opts, hold: true });
@@ -412,11 +507,11 @@ export class Noctide {
       // resume() or reverse() hand the scene back to the clock.
       if (!run.held || run.reason) return detach();
       const rect = el.getBoundingClientRect();
-      const view = box
-        ? box.clientHeight
-        : (win!.document.scrollingElement ?? win!.document.documentElement).clientHeight;
-      const top = rect.top - (box ? box.getBoundingClientRect().top + box.clientTop : 0);
-      const { height } = rect;
+      const client = x ? 'clientWidth' : 'clientHeight';
+      const view = box ? box[client] : (win!.document.scrollingElement ?? win!.document.documentElement)[client];
+      const edge = x ? 'left' : 'top';
+      const top = rect[edge] - (box ? box.getBoundingClientRect()[edge] + box[x ? 'clientLeft' : 'clientTop'] : 0);
+      const height = x ? rect.width : rect.height;
       let p: number;
       if (range === 'cover') p = (view - top) / (view + height);
       else if (height > view) p = -top / (height - view);
@@ -602,6 +697,12 @@ export class Noctide {
       resolve: (t) => this.resolve(t, pending),
       hasFx: (n) => this.fxLib.has(n),
       hasCommand: (n) => this.commands.has(n),
+      cue: (name, params) => {
+        const make = this.cues.get(name);
+        if (!make) throw new Error(`Unknown cue: "${name}"`);
+        return make(params);
+      },
+      bound: (id) => (this.actors.get(id)?.el as Bound | null | undefined)?.bound,
     });
     // Register only after the whole cue validates.
     for (const [el, id] of pending) this.register(id, el, {}, true);
@@ -645,19 +746,23 @@ export class Noctide {
     return run;
   }
 
-  type(box: HTMLElement | ((index: number) => void), text: string, opts: TypeOptions = {}): Typewriter {
-    this.writers.get(box)?.cancel();
-    const marked = parseMarkup(text);
-    const reveal = typeof box === 'function' ? box : mountText(box, marked.text, this.reducedMotion ? [] : marked.fx);
-    const run = new Typewriter(marked.text, reveal, opts, (r) => this.runs.delete(r));
-    this.writers.set(box, run);
-    if (typeof box !== 'function') {
-      this.texts.set(box, opts.layer ?? 'ui');
-      this.syncText();
-    }
+  /**
+   * @internal Drives a run that isn't a cue, such as a typewriter. It follows `speed`, `skip()` and
+   * `cancelAll()`, and replaces the previous run with the same key.
+   */
+  adopt<T extends Run>(key: object, create: (onEnd: (run: Run) => void) => T): T {
+    this.keyed.get(key)?.cancel();
+    const run = create((r) => this.runs.delete(r));
+    this.keyed.set(key, run);
     this.runs.add(run);
     this.wake();
     return run;
+  }
+
+  /** @internal Calls `sync` now and on every speed change. */
+  follow(key: object, sync: () => boolean): void {
+    this.followers.set(key, sync);
+    this.syncSpeed();
   }
 
   /** Completes everything in progress. */
@@ -695,6 +800,16 @@ export class Noctide {
       }
     }
     this.flush();
+    for (const loop of [...this.loops]) {
+      const step = dt * this.speed[loop.layer];
+      if (!step) continue;
+      try {
+        loop.fn(step);
+      } catch (err) {
+        this.loops.delete(loop);
+        this.onError(err, 'frame');
+      }
+    }
   }
 
   /** Settled state: saving mid-transition stores the destination. */
@@ -741,7 +856,7 @@ export class Noctide {
       a.fx.clear();
       a.velocity = {};
       a.seeded.clear();
-      a.units = { ...snap.units?.[id] };
+      a.units = { ...(a.el as Bound | null)?.shapes, ...snap.units?.[id] };
       a.state = { ...a.initial, ...snap.actors[id] };
       for (const key of a.cache.keys()) a.el?.style.removeProperty(key);
       a.cache.clear();
@@ -768,6 +883,7 @@ export class Noctide {
   }
 
   destroy(): void {
+    this.loops.clear();
     for (const stop of [...this.drags.values()]) stop();
     this.finishLeaving();
     this.cancelAll();
@@ -776,15 +892,12 @@ export class Noctide {
     if (this.frame) cancelAnimationFrame(this.frame);
     this.frame = 0;
     this.actors.clear();
-    this.texts.clear();
+    this.followers.clear();
     this.dirty.clear();
   }
 
-  private syncText(): void {
-    for (const [box, layer] of this.texts) {
-      if (box.isConnected === false) this.texts.delete(box);
-      else box.classList?.toggle('noctide-paused', this.speed[layer] === 0);
-    }
+  private syncSpeed(): void {
+    for (const [key, sync] of this.followers) if (!sync()) this.followers.delete(key);
   }
 
   private host(layer: Layer): Host {
@@ -808,9 +921,10 @@ export class Noctide {
       },
       call: (name, arg, skipping) => {
         try {
-          engine.commands.get(name)?.(arg, { skipping });
+          if (typeof name === 'function') name({ skipping });
+          else engine.commands.get(name)?.(arg, { skipping });
         } catch (err) {
-          engine.onError(err, name);
+          engine.onError(err, typeof name === 'string' ? name : 'callback');
         }
       },
       startFx: (id, fxId, name, params, dur) => {
@@ -891,15 +1005,27 @@ export class Noctide {
     }
     if (filters.length) set('filter', filters.join(' '));
     const colors = new Map<string, number[]>();
+    const shapes = new Map<string, number[]>();
     for (const [k, v] of Object.entries(s)) {
       if (v === undefined || Object.hasOwn(DEFAULTS, k)) continue;
-      if (k.startsWith('--')) set(k, n(v));
+      const tilde = k.lastIndexOf('~');
+      if (tilde > 0) {
+        const name = k.slice(0, tilde);
+        const values = shapes.get(name) ?? [];
+        values[Number(k.slice(tilde + 1))] = v;
+        shapes.set(name, values);
+      } else if (k.startsWith('--')) set(k, n(v));
       else if (k.includes('#')) {
         const name = k.slice(0, k.indexOf('#'));
         const ch = colors.get(name) ?? [];
         ch[Number(k.slice(k.indexOf('#') + 1))] = v;
         colors.set(name, ch);
       } else set(k, `${n(v)}${a.units[k] ?? 'px'}`);
+    }
+    for (const [name, values] of shapes) {
+      const shape = fromTemplate(a.units[name]!, []);
+      // an older cue with a longer shape may still write extra numbers
+      set(name, join({ ...shape, values: values.slice(0, shape.text.length - 1) }));
     }
     for (const [name, ch] of colors) if (ch.filter((x) => x !== undefined).length === 4) set(name, colorString(ch));
   }
@@ -915,6 +1041,7 @@ export class Noctide {
       this.update(dt);
       const alive =
         this.busy ||
+        this.loops.size > 0 ||
         [...this.actors.values()].some(
           (a) => a.fx.size > 0 && (a.el as { isConnected?: boolean } | null)?.isConnected !== false,
         );
