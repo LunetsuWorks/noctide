@@ -42,24 +42,40 @@ export interface Offset {
 export type Fx = (ms: number, params: FxParams) => Offset;
 
 export type CssValue = number | string;
-type Numeric = { [P in NativeProp | `--${string}`]?: number };
+type Numeric = { [P in NativeProp]?: number };
 /** A change from the starting value, such as '+=50', '-=10' or '*=2'. */
 export type Relative = `${'+' | '-' | '*'}=${number}`;
 /** A value worked out for each target: `(i) => i * 20`. */
 export type PerTarget<T> = T | ((index: number, count: number) => T);
-/** `x` and `y` are px, or a percentage of the element's own size. */
-type Offsets = { x?: number | `${number}%`; y?: number | `${number}%` };
-type Step = number | Relative | `${number}%` | `${'+' | '-' | '*'}=${number}%`;
+/** `x`, `y` and `z` are px, or a length such as '50vw'. A percentage is of the element's own size. */
+type Offset3 = 'x' | 'y' | 'z';
+type Unit =
+  | 'px'
+  | '%'
+  | 'em'
+  | 'rem'
+  | 'ch'
+  | 'ex'
+  | 'pt'
+  | 'pc'
+  | 'cm'
+  | 'mm'
+  | 'in'
+  | `${'' | 's' | 'l' | 'd'}${'vw' | 'vh'}`
+  | 'vmin'
+  | 'vmax';
+type Length = `${number}${Unit}`;
+type Step = number | Relative | Length | `${'+' | '-' | '*'}=${Length}`;
 /** Native props and variables are numbers. Other CSS properties also take lengths and colors. */
 export type To = { [P in keyof Numeric]?: PerTarget<Step> | PerTarget<Step>[] } & {
   [css: string]: PerTarget<CssValue> | PerTarget<CssValue>[] | undefined;
 };
-export type From = { [P in keyof Numeric]?: PerTarget<number | (P extends keyof Offsets ? `${number}%` : number)> } & {
+export type From = { [P in keyof Numeric]?: PerTarget<number | (P extends Offset3 ? Length : number)> } & {
   [css: string]: PerTarget<CssValue> | undefined;
 };
 
 /** A name registered with `actor()`, or the element itself. */
-export type Target = string | StyleTarget;
+export type Target = string | StyleTarget | object;
 /** One target, or several that get the same animation. */
 export type Targets = Target | Iterable<Target>;
 
@@ -106,6 +122,10 @@ export type Cue = Timing &
         yoyo?: boolean;
         /** Replaces duration/ease. */
         spring?: true | SpringConfig;
+        /** Adds on top of the other animations of the property. `to` is how much to add, from 0. */
+        add?: boolean;
+        /** Changes each number before it is applied, such as `Math.round`. */
+        modifier?: (value: number) => number;
       }
     | ({ seq: Cue[] } & Looping)
     | ({ par: Cue[] } & Looping)

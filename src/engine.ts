@@ -1,10 +1,11 @@
-import { colorString, convertUnit, cssName, readColorCss, readCss, readLenCss, toKebab } from './css.js';
+import { colorString, convertUnit, cssName, isOffset, readColorCss, readCss, readLenCss, toKebab } from './css.js';
+import { mirror } from './native.js';
 import { attachDrag, type DragOptions } from './drag.js';
 import type { Ease } from './ease.js';
 import type { SpringConfig } from './spring.js';
 import { compile, Playback, type Host, type SeedInfo } from './playback.js';
 import { spring } from './spring.js';
-import { fromTemplate, join, sameShape, toShape } from './shape.js';
+import { fromTemplate, join, sameShape, template, toShape } from './shape.js';
 import type { Run } from './run.js';
 import {
   DEFAULTS,
@@ -28,7 +29,34 @@ interface FxState {
   dur?: number;
   layer: Layer;
 }
-const PERCENT = new Set(['x%', 'y%']);
+const ATTR = '--attr:';
+const EVERY = { has: () => true };
+
+/** Stands in for a plain object, so its values can be written like styles. */
+function wrap(source: object): StyleTarget {
+  const values = source as Record<string, unknown>;
+  const style = {
+    getPropertyValue: (name: string) => String(values[name.slice(2)] ?? ''),
+    setProperty(property: string, value: string) {
+      const name = property.slice(2);
+      if (!property.startsWith('--') || !(name in values)) return;
+      values[name] = typeof values[name] === 'string' ? value : Number(value);
+    },
+    removeProperty() {},
+  };
+  return { style };
+}
+const isStyled = (t: object): t is StyleTarget => !!(t as Partial<StyleTarget>).style;
+
+/** Writes a CSS property, or an attribute for names starting with `--attr:`. */
+function put(el: StyleTarget, name: string, value: string | null): void {
+  if (name.startsWith(ATTR)) {
+    const element = el as unknown as Element;
+    if (value === null) element.removeAttribute(name.slice(ATTR.length));
+    else element.setAttribute(name.slice(ATTR.length), value);
+  } else if (value === null) el.style.removeProperty(name);
+  else el.style.setProperty(name, value);
+}
 
 /** Extras that `bind()` puts on its target. */
 interface Bound {
@@ -47,6 +75,10 @@ interface Actor {
   seeded: Set<string>;
   units: Record<string, string>;
   anon: boolean;
+  /** The plain object behind `el`. */
+  source?: object;
+  /** What each additive channel adds to a property. */
+  added: Map<string, { prop: Prop; v: number }>;
 }
 
 export interface EngineOptions {
@@ -132,6 +164,11 @@ export interface FlipOptions {
   enter?: boolean | HiddenState;
   /** Animate elements that the change removes from the DOM, then remove them. Same values as `enter`. */
   leave?: boolean | HiddenState;
+  /**
+   * Pairs different elements: one that appears starts from the box of one with the same key that
+   * was hidden or removed, such as a thumbnail and its large image.
+   */
+  key?: (el: Element) => string | null | undefined;
   layer?: Layer;
   signal?: AbortSignal;
 }
@@ -208,7 +245,10 @@ export class Noctide {
   /** Told about speed changes, until they return false. */
   private readonly followers = new Map<object, () => boolean>();
   private readonly keyed = new WeakMap<object, Run>();
-  private readonly ids = new Map<StyleTarget, string>();
+  private readonly ids = new Map<object, string>();
+  /** Browser animations by actor, to drop them when something else touches it. */
+  private readonly mirrors = new Map<string, () => void>();
+  private unwatch: (() => void) | undefined;
   private nextId = 0;
   /** Where each flipped element rests, kept while its flip is unfinished. */
   private readonly flips = new WeakMap<Element, { rest: Box; run: Playback }>();
@@ -242,9 +282,19 @@ export class Noctide {
         sync();
       },
     };
-    this.reducedMotion =
-      opts.reducedMotion ??
-      (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches);
+    const query =
+      opts.reducedMotion === undefined && typeof matchMedia === 'function'
+        ? matchMedia('(prefers-reduced-motion: reduce)')
+        : undefined;
+    this.reducedMotion = opts.reducedMotion ?? !!query?.matches;
+    if (query?.addEventListener) {
+      const change = () => {
+        this.reducedMotion = query.matches;
+        for (const drop of [...this.mirrors.values()]) drop();
+      };
+      query.addEventListener('change', change);
+      this.unwatch = () => query.removeEventListener('change', change);
+    }
     this.auto = opts.autoStart ?? typeof requestAnimationFrame === 'function';
   }
 
@@ -260,10 +310,12 @@ export class Noctide {
   removeActor(target: Target): void {
     const id = typeof target === 'string' ? target : this.ids.get(target);
     if (id === undefined) return;
+    this.mirrors.get(id)?.();
     this.disown(id);
     const a = this.actors.get(id);
     if (a) this.dirty.delete(a);
-    if (a?.el && this.ids.get(a.el) === id) this.ids.delete(a.el);
+    const key = a?.source ?? a?.el;
+    if (key && this.ids.get(key) === id) this.ids.delete(key);
     this.actors.delete(id);
   }
 
@@ -277,8 +329,12 @@ export class Noctide {
     }
   }
 
-  private register(id: string, el: StyleTarget | null, initial: Props, anon: boolean): void {
+  private register(id: string, target: object | null, initial: Props, anon: boolean): void {
+    const source = target && !isStyled(target) ? target : undefined;
+    const el = source ? wrap(source) : (target as StyleTarget | null);
     const a: Actor = {
+      source,
+      added: new Map(),
       el,
       state: { ...initial },
       initial: { ...initial },
@@ -291,7 +347,7 @@ export class Noctide {
       anon,
     };
     this.actors.set(id, a);
-    if (el) this.ids.set(el, id);
+    if (target) this.ids.set(target, id);
     this.render(a);
   }
 
@@ -299,16 +355,16 @@ export class Noctide {
   private discard(id: string): void {
     const old = this.actors.get(id);
     if (!old) return;
-    for (const key of old.cache.keys()) old.el?.style.removeProperty(key);
+    if (old.el) for (const key of old.cache.keys()) put(old.el, key, null);
     this.removeActor(id);
   }
 
-  private resolve(target: Target, pending: Map<StyleTarget, string>): string {
+  private resolve(target: Target, pending: Map<object, string>): string {
     if (typeof target === 'string') {
       if (!this.actors.has(target)) throw new Error(`Unregistered actor: "${target}"`);
       return target;
     }
-    if (!target?.style) throw new Error('Invalid element (did querySelector find anything?)');
+    if (!target || typeof target !== 'object') throw new Error('Invalid element (did querySelector find anything?)');
     let id = this.ids.get(target) ?? pending.get(target);
     if (id === undefined) pending.set(target, (id = `@el${++this.nextId}`));
     return id;
@@ -318,6 +374,7 @@ export class Noctide {
   private prune(): void {
     for (const [id, a] of this.actors) {
       if (!a.anon || a.fx.size || (a.el as { isConnected?: boolean } | null)?.isConnected !== false) continue;
+      if (a.added.size) continue;
       const active = [...this.owners].some(([c, p]) => c.startsWith(`${id}|`) && (this.runs as Set<unknown>).has(p));
       if (!active) this.removeActor(id);
     }
@@ -328,13 +385,15 @@ export class Noctide {
     const a = this.actors.get(id);
     if (!a) return css?.unit;
     if (css?.shape) return this.seedShape(a, prop.slice(0, prop.lastIndexOf('~')), css.shape);
-    if (!Object.hasOwn(DEFAULTS, prop) && !prop.startsWith('--') && !PERCENT.has(prop)) {
+    const number =
+      Object.hasOwn(DEFAULTS, prop) || isOffset(prop) || (prop.startsWith('--') && !css && !prop.includes('#'));
+    if (!number) {
       if (!prop.includes('#')) return this.seedLength(a, prop, css?.unit);
       this.seedColor(a, prop.slice(0, prop.indexOf('#')));
       return undefined;
     }
     const name = cssName(prop);
-    if (!a.el || a.cache.has(name) || a.seeded.has(name)) return undefined;
+    if (!a.el || name.startsWith(ATTR) || a.cache.has(name) || a.seeded.has(name)) return undefined;
     a.seeded.add(name);
     const found = readCss(a.el, name);
     if (!found) {
@@ -346,6 +405,24 @@ export class Noctide {
     }
     for (const [k, v] of Object.entries(found)) a.state[k as Prop] ??= v;
     return undefined;
+  }
+
+  /** Reads the current value of an object property or attribute. */
+  private learn(a: Actor, prop: string): void {
+    const name = prop.slice(2);
+    const attr = prop.startsWith(ATTR);
+    const raw: unknown = attr
+      ? ((a.el as unknown as Element).getAttribute?.(name.slice(5)) ?? 0)
+      : (a.source as Record<string, unknown>)[name];
+    const number = typeof raw === 'string' && !raw.trim() ? NaN : Number(raw);
+    const shape = !Number.isFinite(number) && typeof raw === 'string' ? toShape(raw) : null;
+    if (!Number.isFinite(number) && !shape) throw new TypeError(`"${name}" has no number to animate`);
+    if (!a.original.has(prop) && raw !== 0) a.original.set(prop, String(raw));
+    a.cache.delete(prop);
+    if (shape) {
+      a.units[prop] = template(shape);
+      shape.values.forEach((v, i) => (a.state[`${prop}~${i}`] = v));
+    } else a.state[prop] = number;
   }
 
   private seedShape(a: Actor, name: string, next: NonNullable<SeedInfo['shape']>): string {
@@ -404,7 +481,18 @@ export class Noctide {
     if (a.state[prop] === undefined) return (a.units[prop] = want ?? a.units[prop] ?? 'px');
     const have = (a.units[prop] ??= want ?? 'px');
     if (want === undefined || want === have) return have;
-    const v = a.el ? convertUnit(a.el, prop, a.state[prop]!, have, want, a.cache.get(prop)) : null;
+    // a variable has no layout of its own, so its units are measured as a width
+    const variable = prop.startsWith('--');
+    const v = a.el
+      ? convertUnit(
+          a.el,
+          variable ? 'width' : prop,
+          a.state[prop]!,
+          have,
+          want,
+          variable ? undefined : a.cache.get(prop),
+        )
+      : null;
     if (v === null)
       this.onError(
         new Error(`could not convert "${prop}" from ${have} to ${want}; set "from" or use the same unit`),
@@ -482,9 +570,7 @@ export class Noctide {
     }
     const { layer = 'ui' } = opts;
     const motion = spring(opts.spring ?? { duration: 300 });
-    const pending = new Map<StyleTarget, string>();
-    const id = this.resolve(target, pending);
-    for (const [el, newId] of pending) this.register(newId, el, {}, true);
+    const id = this.hold(target);
     const channel = `${id}|${prop}`;
     const scope = this.scope;
     let goal = 0,
@@ -515,6 +601,7 @@ export class Noctide {
     };
     const set = ((value: number) => {
       if (!Number.isFinite(value) || !this.actors.has(id)) return;
+      this.mirrors.get(id)?.();
       this.track(id, scope);
       const old = this.owners.get(channel);
       if (old !== owner) {
@@ -621,22 +708,25 @@ export class Noctide {
     for (const key of a.fx.keys()) if (!saved.fx.has(key)) a.fx.delete(key);
     for (const name of new Set([...a.cache.keys(), ...a.original.keys()])) {
       const value = saved.css.get(name) ?? a.original.get(name);
-      if (value) a.el?.style.setProperty(name, value);
-      else a.el?.style.removeProperty(name);
+      if (a.el) put(a.el, name, value || null);
     }
     a.cache = new Map(saved.css);
     a.state = { ...saved.state };
     a.units = { ...saved.units };
     a.velocity = {};
     a.seeded.clear();
+    a.added.clear();
     this.dirty.delete(a);
   }
 
   get(target: Target, prop: Prop): number {
-    const pending = new Map<StyleTarget, string>();
-    const id = this.resolve(target, pending);
-    for (const [el, newId] of pending) this.register(newId, el, {}, true);
-    const bound = (this.actors.get(id)?.el as Bound | null | undefined)?.bound;
+    const id = this.hold(target);
+    const a = this.actors.get(id);
+    if (a?.source) {
+      this.learn(a, `--${prop}`);
+      return this.value(id, `--${prop}`);
+    }
+    const bound = (a?.el as Bound | null | undefined)?.bound;
     const p = bound?.has(prop)
       ? `--${prop}`
       : Object.hasOwn(DEFAULTS, prop) || prop.startsWith('--')
@@ -831,7 +921,27 @@ export class Noctide {
       const { offsetWidth: width = rect.width, offsetHeight: height = rect.height } = el as HTMLElement;
       return { el, target, now, rect, width, height, parent: el.parentNode };
     });
+    const keys = opts.key ? new Map(before.map((item) => [item.el, opts.key!(item.el)])) : undefined;
     mutate();
+
+    // Elements that take the place of another one with the same key.
+    const pairs = new Map<Element, (typeof before)[number]>();
+    const replaced = new Set<Element>();
+    if (keys) {
+      const shows = (r: DOMRect) => !!(r.width && r.height);
+      const gone = before.filter(
+        (i) => shows(i.rect) && (i.el.isConnected === false || !shows(i.el.getBoundingClientRect())),
+      );
+      for (const el of read()) {
+        const own = before.find((i) => i.el === el);
+        if ((own && shows(own.rect)) || el.isConnected === false) continue;
+        const key = opts.key!(el);
+        const from = key == null ? undefined : gone.find((i) => keys.get(i.el) === key && !replaced.has(i.el));
+        if (!from) continue;
+        pairs.set(el, from);
+        replaced.add(from.el);
+      }
+    }
 
     // The values an element returns to, even if it is halfway through entering.
     const resting = (el: Element, state: HiddenState): Props => {
@@ -846,8 +956,24 @@ export class Noctide {
     const removed: ((typeof before)[number] & { parent: ParentNode; rest: Props })[] = [];
     const entered: { el: Element; rest: Props }[] = [];
     const par: Cue[] = [];
-    for (const item of before) {
-      const { el, target, now, rect: a, parent } = item;
+    const late = [...pairs.keys()].filter((el) => !before.some((i) => i.el === el));
+    const all = [
+      ...before,
+      ...late.map((el) => {
+        const target = el as unknown as StyleTarget;
+        const now: Box = {
+          x: this.get(target, 'x'),
+          y: this.get(target, 'y'),
+          scaleX: this.get(target, 'scaleX'),
+          scaleY: this.get(target, 'scaleY'),
+        };
+        return { ...pairs.get(el)!, el, target, now, parent: el.parentNode };
+      }),
+    ];
+    for (const item of all) {
+      if (replaced.has(item.el)) continue;
+      const { el, target, now, parent } = item;
+      const a = pairs.get(el)?.rect ?? item.rect;
       const prev = this.flips.get(el);
       const pending = prev && (prev.run.reason === null || prev.run.reason === 'cancelled');
       const rest = pending ? prev.rest : now;
@@ -881,7 +1007,7 @@ export class Noctide {
     if (enter) {
       const old = new Set(list);
       for (const el of read()) {
-        if (old.has(el) || el.isConnected === false) continue;
+        if (old.has(el) || pairs.has(el) || el.isConnected === false) continue;
         const box = el.getBoundingClientRect();
         if (!box.width || !box.height) continue;
         const rest = resting(el, enter);
@@ -969,25 +1095,30 @@ export class Noctide {
     return stop;
   }
 
-  private hold(el: StyleTarget): string {
-    const pending = new Map<StyleTarget, string>();
+  private hold(el: Target): string {
+    const pending = new Map<object, string>();
     const id = this.resolve(el, pending);
     for (const [target, newId] of pending) this.register(newId, target, {}, true);
     return id;
   }
 
-  play(cue: Cue, opts: { layer?: Layer; signal?: AbortSignal; hold?: boolean } = {}): Playback {
+  /**
+   * With `native`, the browser also shows the motion on its own clock, so it stays smooth while the
+   * page is busy. Only for x, y, z, rotate, scale, skew, opacity and filters; otherwise it is ignored.
+   */
+  play(cue: Cue, opts: { layer?: Layer; signal?: AbortSignal; hold?: boolean; native?: boolean } = {}): Playback {
     return this.start(cue, opts);
   }
 
   /** `keepPercent`: numbers in `x` and `y` leave their percentage part alone. */
   private start(
     cue: Cue,
-    opts: { layer?: Layer; signal?: AbortSignal; hold?: boolean },
-    keepPercent = false,
+    opts: { layer?: Layer; signal?: AbortSignal; hold?: boolean; native?: boolean },
+    pxOnly = false,
   ): Playback {
     this.prune();
-    const pending = new Map<StyleTarget, string>();
+    const pending = new Map<object, string>();
+    const lookup = (id: string) => [...pending].find(([, other]) => other === id)?.[0];
     const plan = compile(
       cue,
       {
@@ -999,16 +1130,33 @@ export class Noctide {
           if (!make) throw new Error(`Unknown cue: "${name}"`);
           return make(params);
         },
-        bound: (id) => (this.actors.get(id)?.el as Bound | null | undefined)?.bound,
-        measure: (id, prop) => {
-          const el = this.actors.get(id)?.el ?? [...pending].find(([, other]) => other === id)?.[0];
-          return this.measure(el, prop);
+        bound: (id) => {
+          const a = this.actors.get(id);
+          const fresh = lookup(id);
+          if (a?.source || (fresh && !isStyled(fresh))) return EVERY;
+          return (a?.el as Bound | null | undefined)?.bound;
         },
+        measure: (id, prop) => this.measure(this.actors.get(id)?.el ?? (lookup(id) as StyleTarget), prop),
+        units: (id, axis) =>
+          Object.keys(this.actors.get(id)?.state ?? {}).flatMap((k) =>
+            k === `${axis}%` ? ['%'] : k.startsWith(`${axis}:`) ? [k.slice(2)] : [],
+          ),
       },
-      keepPercent,
+      pxOnly,
     );
     // Register only after the whole cue validates.
     for (const [el, id] of pending) this.register(id, el, {}, true);
+    const learned = new Set<string>();
+    for (const item of plan.items) {
+      if (!('actor' in item)) continue;
+      this.mirrors.get(item.actor)?.();
+      if (item.kind !== 'seg') continue;
+      const a = this.actors.get(item.actor);
+      const prop = item.prop.split('~')[0]!;
+      if (!a || !prop.startsWith('--') || !(a.source || prop.startsWith(ATTR))) continue;
+      if (!learned.has(`${item.actor}|${prop}`)) this.learn(a, prop);
+      learned.add(`${item.actor}|${prop}`);
+    }
     for (const item of plan.items) if ('actor' in item) this.track(item.actor);
     const layer = opts.layer ?? 'scene';
     const abort = () => run.cancel();
@@ -1018,6 +1166,7 @@ export class Noctide {
       layer,
       (r) => {
         this.runs.delete(r);
+        drop?.();
         // Keep owners: a finished run loses the channel if another takes it.
         opts.signal?.removeEventListener('abort', abort);
       },
@@ -1025,10 +1174,16 @@ export class Noctide {
         if (opts.signal?.aborted) return false;
         opts.signal?.addEventListener('abort', abort, { once: true });
         this.runs.add(run);
+        attach();
         this.wake();
         return true;
       },
     );
+    run.layerSpeed = () => this.speed[layer];
+    let drop: (() => void) | undefined;
+    const attach = () => {
+      if (opts.native && !this.reducedMotion) drop = this.mirrorRun(run);
+    };
     if (opts.signal?.aborted) {
       run.cancel();
       return run;
@@ -1046,6 +1201,8 @@ export class Noctide {
 
     // Newest animation wins, per property.
     for (const c of run.channels) {
+      // additive channels are unique and replace nothing
+      if (c.includes('|+')) continue;
       const old = this.owners.get(c);
       this.owners.set(c, run);
       old?.lose(c);
@@ -1054,8 +1211,52 @@ export class Noctide {
     if (opts.hold) run.hold();
     run.update(0); // apply instant steps now
     this.flush();
+    if (!run.reason) attach();
+    run.syncMirror();
     this.wake();
     return run;
+  }
+
+  /** Shows a run with one browser animation per element. Returns the function that removes it. */
+  private mirrorRun(run: Playback): (() => void) | undefined {
+    const steps = run.steps;
+    if (!steps) return undefined;
+    const ids = [...new Set(steps.map((s) => s.actor))];
+    const shown = ids.map((id) => this.actors.get(id)!);
+    const ok = steps.every((s) => Object.hasOwn(DEFAULTS, s.prop) || isOffset(s.prop));
+    if (!ok || shown.some((a) => !a.el || a.source || a.fx.size || !('animate' in a.el))) return undefined;
+    const names = new Set(steps.map((s) => `${s.actor}|${cssName(s.prop)}`));
+    const frames = Math.min(600, Math.ceil(run.duration / (1000 / 60)));
+    const keys = ids.map(() => [] as Record<string, string | number>[]);
+    for (let i = 0; i <= frames; i++) {
+      const values = run.valuesAt((i / frames) * run.duration);
+      ids.forEach((id, n) => {
+        const state: Props = { ...shown[n]!.state };
+        for (const { s, v } of values) if (s.actor === id) state[s.prop] = v;
+        const frame: Record<string, string | number> = { offset: i / frames };
+        this.paint(shown[n]!, state, (name, value) => {
+          if (value !== null && names.has(`${id}|${name}`)) frame[name] = value;
+        });
+        keys[n]!.push(frame);
+      });
+    }
+    const list = shown.map((a, n) => mirror(a.el as unknown as Element, keys[n]!, run.duration));
+    const drop = () => {
+      if (run.mirror !== handle) return;
+      run.mirror = undefined;
+      for (const id of ids) if (this.mirrors.get(id) === drop) this.mirrors.delete(id);
+      for (const one of list) one.cancel();
+    };
+    const handle = {
+      time: () => (this.auto ? list[0]!.time() : null),
+      sync: (position: number, rate: number) => {
+        for (const one of list) one.sync(position, rate);
+      },
+    };
+    for (const id of ids) this.mirrors.get(id)?.();
+    run.mirror = handle;
+    for (const id of ids) this.mirrors.set(id, drop);
+    return drop;
   }
 
   /**
@@ -1133,7 +1334,7 @@ export class Noctide {
     const fx = new Map<string, Snapshot['fx'][number]>();
     for (const [id, a] of this.actors) {
       if (a.anon) continue;
-      actors[id] = Object.fromEntries(Object.entries(a.state).filter(([k, v]) => v !== 0 || !PERCENT.has(k)));
+      actors[id] = Object.fromEntries(Object.entries(a.state).filter(([k, v]) => v !== 0 || !isOffset(k)));
       if (Object.keys(a.units).length) units[id] = { ...a.units };
       for (const f of a.fx.values()) {
         if (f.dur === undefined)
@@ -1168,11 +1369,12 @@ export class Noctide {
     for (const [id, a] of this.actors) {
       if (a.anon) continue;
       a.fx.clear();
+      a.added.clear();
       a.velocity = {};
       a.seeded.clear();
       a.units = { ...(a.el as Bound | null)?.shapes, ...snap.units?.[id] };
       a.state = { ...a.initial, ...snap.actors[id] };
-      for (const key of a.cache.keys()) a.el?.style.removeProperty(key);
+      if (a.el) for (const key of a.cache.keys()) put(a.el, key, null);
       a.cache.clear();
       this.dirty.add(a);
     }
@@ -1203,6 +1405,8 @@ export class Noctide {
     this.finishLeaving();
     this.cancelAll();
     this.release();
+    this.unwatch?.();
+    for (const drop of [...this.mirrors.values()]) drop();
     this.ids.clear();
     if (this.frame) cancelAnimationFrame(this.frame);
     this.frame = 0;
@@ -1212,6 +1416,7 @@ export class Noctide {
   }
 
   private syncSpeed(): void {
+    for (const r of this.runs) if (r instanceof Playback) r.syncMirror();
     for (const [key, sync] of this.followers) if (!sync()) this.followers.delete(key);
   }
 
@@ -1227,9 +1432,16 @@ export class Noctide {
       read: (id, prop) => engine.value(id, prop),
       seed: (id, prop, css) => engine.seed(id, prop, css),
       velocity: (id, prop) => engine.actors.get(id)?.velocity[prop] ?? 0,
-      write: (id, prop, v, velocity = 0) => {
+      write: (id, prop, v, velocity = 0, add) => {
         const a = engine.actors.get(id);
         if (!a) return;
+        if (add !== undefined) {
+          if (v === (a.added.get(add)?.v ?? 0)) return;
+          if (v) a.added.set(add, { prop, v });
+          else a.added.delete(add);
+          engine.dirty.add(a);
+          return;
+        }
         a.velocity[prop] = velocity;
         if (a.state[prop] !== v) {
           a.state[prop] = v;
@@ -1247,6 +1459,7 @@ export class Noctide {
       startFx: (id, fxId, name, params, dur) => {
         const a = engine.actors.get(id);
         if (a) {
+          engine.mirrors.get(id)?.();
           for (const p of ['x', 'rotate', 'scale'] as const) engine.seed(id, p);
           a.fx.set(fxId, { id: fxId, name, params, dur, time: 0, layer });
           engine.dirty.add(a);
@@ -1266,7 +1479,29 @@ export class Noctide {
 
   private render(a: Actor): void {
     if (!a.el) return;
-    const s = a.state;
+    let state = a.state;
+    if (a.added.size) {
+      state = { ...state };
+      for (const { prop, v } of a.added.values()) {
+        state[prop] = (state[prop] ?? DEFAULTS[prop as NativeProp] ?? 0) + v;
+      }
+    }
+    this.paint(a, state, (name, value) => {
+      if ((a.cache.get(name) ?? null) === value) return;
+      if (value === null) a.cache.delete(name);
+      else {
+        if (!a.original.has(name) && !name.startsWith(ATTR)) {
+          const style = a.el!.style as { getPropertyValue?: (n: string) => string };
+          a.original.set(name, style.getPropertyValue?.(name) ?? '');
+        }
+        a.cache.set(name, value);
+      }
+      put(a.el!, name, value);
+    });
+  }
+
+  /** Turns values into CSS, handed to `set` one property at a time. */
+  private paint(a: Actor, s: Props, set: (name: string, value: string | null) => void): void {
     let x = s.x ?? 0,
       y = s.y ?? 0,
       rotate = s.rotate ?? 0,
@@ -1292,29 +1527,20 @@ export class Noctide {
       }
     }
     const has = (...k: Prop[]) => k.some((p) => s[p] !== undefined);
-    const set = (name: string, value: string | null) => {
-      if ((a.cache.get(name) ?? null) === value) return;
-      if (value === null) {
-        a.el!.style.removeProperty(name);
-        a.cache.delete(name);
-      } else {
-        if (!a.original.has(name)) {
-          const style = a.el!.style as { getPropertyValue?: (n: string) => string };
-          a.original.set(name, style.getPropertyValue?.(name) ?? '');
-        }
-        a.el!.style.setProperty(name, value);
-        a.cache.set(name, value);
-      }
-    };
     const n = (v: number) => String(Math.round(v * 10000) / 10000);
 
     // Individual properties leave the user's transform intact.
-    const length = (px: number, pct?: number) => (pct ? `calc(${n(pct)}% + ${n(px)}px)` : `${n(px)}px`);
-    const depth = s.z === undefined ? '' : ` ${n(s.z)}px`;
-    set(
-      'translate',
-      moving || has('x', 'y', 'z', 'x%', 'y%') ? `${length(x, s['x%'])} ${length(y, s['y%'])}${depth}` : null,
-    );
+    const parts: Record<string, string[]> = { x: [], y: [], z: [] };
+    for (const [k, v] of Object.entries(s)) {
+      if (v && isOffset(k)) parts[k[0]!]!.push(k.endsWith('%') ? `${n(v)}%` : `${n(v)}${k.slice(2)}`);
+    }
+    const length = (axis: string, px: number) => {
+      const list = parts[axis]!;
+      return list.length ? `calc(${[...list, `${n(px)}px`].join(' + ')})` : `${n(px)}px`;
+    };
+    const offsets = Object.keys(s).some(isOffset);
+    const depth = s.z === undefined && !parts.z!.length ? '' : ` ${length('z', s.z ?? 0)}`;
+    set('translate', moving || offsets || has('x', 'y', 'z') ? `${length('x', x)} ${length('y', y)}${depth}` : null);
     // There is no individual property for these, so they use transform.
     const turns: string[] = [];
     for (const p of ['rotateX', 'rotateY', 'skewX', 'skewY'] as const) {
@@ -1339,20 +1565,19 @@ export class Noctide {
     const colors = new Map<string, number[]>();
     const shapes = new Map<string, number[]>();
     for (const [k, v] of Object.entries(s)) {
-      if (v === undefined || Object.hasOwn(DEFAULTS, k) || PERCENT.has(k)) continue;
+      if (v === undefined || Object.hasOwn(DEFAULTS, k) || isOffset(k)) continue;
       const tilde = k.lastIndexOf('~');
       if (tilde > 0) {
         const name = k.slice(0, tilde);
         const values = shapes.get(name) ?? [];
         values[Number(k.slice(tilde + 1))] = v;
         shapes.set(name, values);
-      } else if (k.startsWith('--')) set(k, n(v));
-      else if (k.includes('#')) {
+      } else if (k.includes('#')) {
         const name = k.slice(0, k.indexOf('#'));
         const ch = colors.get(name) ?? [];
         ch[Number(k.slice(k.indexOf('#') + 1))] = v;
         colors.set(name, ch);
-      } else set(k, `${n(v)}${a.units[k] ?? 'px'}`);
+      } else set(k, `${n(v)}${a.units[k] ?? (k.startsWith('--') ? '' : 'px')}`);
     }
     for (const [name, values] of shapes) {
       const shape = fromTemplate(a.units[name]!, []);

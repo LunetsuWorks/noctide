@@ -3,9 +3,12 @@ import type { Prop, Props, StyleTarget } from './types.js';
 const FILTERS = ['blur', 'brightness', 'contrast', 'saturate', 'grayscale', 'sepia'];
 
 /** CSS property written for each native prop. */
+export const isOffset = (prop: string): boolean => /^[xyz](%$|:)/.test(prop);
+export const isLength = (unit: string): boolean => UNITS.has(unit) && !['deg', 'rad', 'turn', 's', 'ms'].includes(unit);
+
 export function cssName(prop: Prop): string {
   if (prop.startsWith('--')) return prop;
-  if (['x', 'y', 'z', 'x%', 'y%'].includes(prop)) return 'translate';
+  if (['x', 'y', 'z'].includes(prop) || isOffset(prop)) return 'translate';
   if (['rotateX', 'rotateY', 'skewX', 'skewY'].includes(prop)) return 'transform';
   if (prop.startsWith('scale')) return 'scale';
   return FILTERS.includes(prop) ? 'filter' : prop;

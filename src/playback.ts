@@ -2,7 +2,7 @@ import { resolveEase } from './ease.js';
 import { spring, type SpringConfig } from './spring.js';
 import { Run } from './run.js';
 import type { Cue, Layer, Prop, Props, FxParams, Target } from './types.js';
-import { checkProp, knownUnit, parseValue, toKebab, type Parsed } from './css.js';
+import { checkProp, isLength, isOffset, knownUnit, parseValue, toKebab, type Parsed } from './css.js';
 import { DEFAULTS } from './types.js';
 import { listTargets, valuesFor } from './values.js';
 import { sameShape, template, toShape, type Shape } from './shape.js';
@@ -33,6 +33,9 @@ export interface Segment {
   loop?: Loop;
   /** Ends on `auto`: the fixed size is dropped when the step completes. */
   auto?: boolean;
+  /** Added on top of the property instead of replacing it. */
+  add?: boolean;
+  modify?: (value: number) => number;
 }
 /** A stretch that plays forever: `length` ms starting at `at`. */
 export interface Loop {
@@ -107,7 +110,9 @@ export interface Catalog {
   /** Builds a scene registered with defineCue(). */
   cue(name: string, params: Record<string, unknown>): Cue;
   /** The values of a `bind()` actor. */
-  bound(actor: string): ReadonlySet<string> | undefined;
+  bound(actor: string): { has(name: string): boolean } | undefined;
+  /** Units, besides px, that `x`, `y` or `z` of this actor already use. */
+  units(actor: string, axis: string): string[];
   /** The px that `auto` would give this property now. */
   measure(actor: string, prop: 'width' | 'height'): number;
 }
@@ -117,9 +122,14 @@ const time = (n: number, label: string) => {
   return n;
 };
 
+/** Numbers additive channels, so two plays never share one. */
+let added = 0;
+
 /** Validates everything up front so a bad cue fails as a whole. */
-export function compile(cue: Cue, cat: Catalog, keepPercent = false): Plan {
+export function compile(cue: Cue, cat: Catalog, pxOnly = false): Plan {
   const items: Item[] = [];
+  /** Units used so far by each offset, so a plain value can zero them. */
+  const offsets = new Map<string, Set<string>>();
 
   const labels = new Map<string, number>();
   const declare = (c: Cue, at: number) => {
@@ -287,7 +297,13 @@ export function compile(cue: Cue, cat: Catalog, keepPercent = false): Plan {
     const id = cat.resolve(target);
     const bound = cat.bound(id);
     const norm = (k: string) =>
-      bound?.has(k) ? `--${k}` : Object.hasOwn(DEFAULTS, k) || k.startsWith('--') ? k : toKebab(k);
+      k.startsWith('attr:')
+        ? `--${k}`
+        : bound?.has(k)
+          ? `--${k}`
+          : Object.hasOwn(DEFAULTS, k) || k.startsWith('--')
+            ? k
+            : toKebab(k);
     const fromMap = new Map(Object.entries(c.from ?? {}).map(([k, v]) => [norm(k), v] as const));
     const known = new Set<string>();
     const seg = (
@@ -312,7 +328,9 @@ export function compile(cue: Cue, cat: Catalog, keepPercent = false): Plan {
         dur,
         actor: id,
         prop,
-        channel: `${id}|${prop}`,
+        channel: c.add ? `${id}|${prop}|+${++added}` : `${id}|${prop}`,
+        add: c.add,
+        modify: c.modifier,
         to,
         from,
         ease,
@@ -364,22 +382,31 @@ export function compile(cue: Cue, cat: Catalog, keepPercent = false): Plan {
         const size = `${cat.measure(id, name)}px`;
         values = values.map((v) => (v === 'auto' ? size : v));
       }
-      if ((name === 'x' || name === 'y') && percent(name, key, values, from, relative, seg)) continue;
-      if (Object.hasOwn(DEFAULTS, name) || name.startsWith('--')) {
-        if (bound?.has(name.slice(2)) && !relative && [...values, from].some((v) => typeof v === 'string')) {
+      const direct = name.startsWith('--') && (name.startsWith('--attr:') || !!bound?.has(name.slice(2)));
+      const plain = [...values, from].every(
+        (v) => v === undefined || typeof v === 'number' || (!!relative && Number.isFinite(Number(v))),
+      );
+      const numeric = Object.hasOwn(DEFAULTS, name) || direct || (name.startsWith('--') && plain);
+      if (c.add && !numeric) throw new Error(`add only works on numbers (${id}.${key})`);
+      if (name === 'x' || name === 'y' || name === 'z') {
+        offset(id, name, key, values, from, relative, !!c.add, seg);
+        continue;
+      }
+      if (numeric) {
+        if (direct && !relative && [...values, from].some((v) => typeof v === 'string')) {
           composite(name, key, values, from);
           continue;
         }
         const to = values.map((v) => (typeof v === 'string' && relative ? Number(v) : v)) as number[];
         if (!to.length || !to.every(Number.isFinite) || (from !== undefined && !Number.isFinite(from))) {
           throw new Error(
-            `Non-numeric value in ${id}.${key} (lengths like '50%' and colors only work on CSS properties, not x, y, opacity...)`,
+            `Non-numeric value in ${id}.${key} (lengths and colors only work on CSS properties and variables, not opacity, scale...)`,
           );
         }
         seg(name, to, from as number | undefined, undefined, relative);
         continue;
       }
-      const bad = checkProp(name);
+      const bad = name.startsWith('--') ? null : checkProp(name);
       if (bad) throw new Error(`${bad}: "${key}"`);
       const parsed = values.map(parseValue);
       const first = parsed[0];
@@ -428,41 +455,47 @@ export function compile(cue: Cue, cat: Catalog, keepPercent = false): Plan {
   };
 
   /**
-   * `x` and `y` are a px part plus a percentage of the element's own size. A plain value sets both
-   * (the other to 0); a relative one changes only its unit. Returns `false` for invalid values.
+   * `x`, `y` and `z` are a px part plus one part per other unit. A plain value sets all of them
+   * (the others to 0); a relative one changes only its unit.
    */
-  const percent = (
+  const offset = (
+    id: string,
     name: string,
     key: string,
     values: unknown[],
     from: unknown,
     relative: Segment['relative'],
+    add: boolean,
     seg: (prop: Prop, to: number[], from?: number, css?: SeedInfo, relative?: Segment['relative']) => void,
-  ): boolean => {
-    const read = (v: unknown): { n: number; pct: boolean } => {
-      const m = typeof v === 'string' ? /^\s*(-?(?:\d+\.?\d*|\.\d+))(%|px)?\s*$/.exec(v) : null;
-      const n = typeof v === 'number' ? v : m && (m[2] || relative) ? Number(m[1]) : NaN;
-      return { n, pct: m?.[2] === '%' };
+  ): void => {
+    const read = (v: unknown): { n: number; unit: string } => {
+      if (typeof v === 'number') return { n: v, unit: 'px' };
+      const m = typeof v === 'string' ? /^\s*(-?(?:\d+\.?\d*|\.\d+))([a-z]+|%)?\s*$/.exec(v) : null;
+      const unit = m?.[2] ?? 'px';
+      const ok = m && (m[2] || relative) && isLength(unit) && !(name === 'z' && unit === '%');
+      return { n: ok ? Number(m[1]) : NaN, unit };
     };
     const to = values.map(read);
     const start = from === undefined ? undefined : read(from);
     if (!to.length || [...to, ...(start ? [start] : [])].some((v) => !Number.isFinite(v.n))) {
-      if (values.some((v) => typeof v === 'string') || typeof from === 'string') {
-        throw new Error(`Invalid value in ${key}: use a number (px) or a percentage such as '50%'`);
-      }
-      return false;
+      throw new Error(`Invalid value in ${key}: use a number (px) or a length such as '50vw'`);
     }
-    for (const pct of [false, true]) {
-      // flip and drag move in px and must leave a percentage as it is
-      if (pct && keepPercent) continue;
-      const touched = (v: { pct: boolean }, i: number) => !relative?.[i] || relative[i] === '*' || v.pct === pct;
+    const known = offsets.get(`${id}|${name}`) ?? new Set(cat.units(id, name));
+    offsets.set(`${id}|${name}`, known);
+    for (const v of [...to, ...(start ? [start] : [])]) if (v.unit !== 'px') known.add(v.unit);
+    // % has always been reset together with px
+    const all = ['px', ...(name === 'z' || add ? [] : ['%']), ...known];
+    for (const unit of new Set(all)) {
+      // flip and drag move in px and must leave the other parts as they are
+      if (pxOnly && unit !== 'px') continue;
+      const touched = (v: { unit: string }, i: number) =>
+        relative?.[i] ? relative[i] === '*' || v.unit === unit : !add || v.unit === unit;
       if (!to.some(touched)) continue;
-      const list = to.map((v, i) => (touched(v, i) && v.pct === pct ? v.n : relative?.[i] === '*' ? v.n : 0));
+      const list = to.map((v, i) => (relative?.[i] === '*' ? v.n : v.unit === unit ? v.n : 0));
       const ops = relative?.map((op, i) => (op && !touched(to[i]!, i) ? '+' : op));
-      const begin = start === undefined ? undefined : start.pct === pct ? start.n : 0;
-      seg(pct ? `${name}%` : name, list, begin, undefined, ops);
+      const begin = start === undefined ? undefined : start.unit === unit ? start.n : 0;
+      seg(unit === 'px' ? name : unit === '%' ? `${name}%` : `${name}:${unit}`, list, begin, undefined, ops);
     }
-    return true;
   };
 
   if (cue.at !== undefined) throw new Error('"at" only applies to children of seq or par');
@@ -499,7 +532,7 @@ export interface Host {
   read(actor: string, prop: Prop): number;
   /** Reads the CSS once, before the first write. Returns the stored unit. */
   seed(actor: string, prop: Prop, css?: SeedInfo): string | undefined;
-  write(actor: string, prop: Prop, v: number, velocity?: number): void;
+  write(actor: string, prop: Prop, v: number, velocity?: number, add?: string): void;
   velocity(actor: string, prop: Prop): number;
   call(name: Call, arg: unknown, skipping: boolean): void;
   startFx(actor: string, id: string, name: string, params: FxParams, dur?: number): void;
@@ -513,8 +546,20 @@ export interface Host {
 }
 
 const MOTION = new Set<string>([
-  ...['x', 'y', 'x%', 'y%', 'z', 'rotate', 'rotateX', 'rotateY', 'skewX', 'skewY', 'scale', 'scaleX', 'scaleY'],
+  ...['x', 'y', 'z', 'rotate', 'rotateX', 'rotateY', 'skewX', 'skewY', 'scale', 'scaleX', 'scaleY'],
 ]);
+
+/** The browser animation that shows a run off the main thread. */
+export interface Mirror {
+  /** ms on the browser clock, or `null` while it can't lead. */
+  time(): number | null;
+  sync(position: number, rate: number): void;
+}
+export interface Value {
+  s: Track;
+  v: number;
+  velocity: number;
+}
 
 export class Playback extends Run {
   private time = 0;
@@ -522,6 +567,10 @@ export class Playback extends Run {
   private dir = 1;
   private rate = 1;
   paused = false;
+  /** @internal */
+  mirror?: Mirror;
+  /** @internal Speed of the layer, for the mirror. */
+  layerSpeed: () => number = () => 1;
   /** Driven by the viewport, not the clock: not `busy`, no loop. */
   held = false;
   private readonly tracks = new Map<string, Track[]>();
@@ -561,6 +610,7 @@ export class Playback extends Run {
   set speed(v: number) {
     if (!Number.isFinite(v) || v < 0) throw new Error(`Invalid speed: ${v} (use reverse() to go back)`);
     this.rate = v;
+    this.syncMirror();
     this.host.wake();
   }
   /** 0 to 1. With an infinite repeat it measures the first pass and then stays at 1. */
@@ -600,7 +650,7 @@ export class Playback extends Run {
         continue;
       }
       const unit = this.host.seed(it.actor, it.prop, it.css);
-      const start = it.from ?? (prev ? final(prev) : this.host.read(it.actor, it.prop));
+      const start = it.from ?? (prev ? final(prev) : it.add ? 0 : this.host.read(it.actor, it.prop));
       const to = it.to.map((v, i) => {
         const op = it.relative?.[i];
         return op === '+' ? start + v : op === '-' ? start - v : op === '*' ? start * v : v;
@@ -608,16 +658,32 @@ export class Playback extends Run {
       const path = [start, ...to];
       const end = it.yoyo && it.repeat % 2 ? start : path[path.length - 1]!;
       // A spring interrupting another animation inherits its velocity.
-      const v0 = !prev && it.from === undefined ? this.host.velocity(it.actor, it.prop) : 0;
+      const v0 = !prev && !it.add && it.from === undefined ? this.host.velocity(it.actor, it.prop) : 0;
       const track = { ...it, path, end, v0, unit };
       built.set(it, track);
       list.push(track);
-      if (!prev && it.from !== undefined) this.host.write(it.actor, it.prop, it.from);
+      if (!prev && it.from !== undefined) {
+        this.host.write(it.actor, it.prop, it.from, 0, it.add ? it.channel : undefined);
+      }
     }
   }
 
   update(dt: number): void {
-    this.advance(dt * this.rate);
+    const clock = !this.paused && dt > 0 ? this.mirror?.time() : null;
+    // while mirrored, the browser clock leads, so both stay together when frames are late
+    this.advance(clock == null ? dt * this.rate : Math.max(0, (clock - this.time) * this.dir));
+  }
+
+  /** @internal Keeps the browser animation in step. */
+  syncMirror(): void {
+    this.mirror?.sync(this.time, this.paused ? 0 : this.rate * this.layerSpeed() * this.dir);
+  }
+
+  /** @internal The steps, if this run can be shown by the browser. */
+  get steps(): readonly Segment[] | null {
+    const { items, total } = this.plan;
+    const simple = items.every((i) => i.kind === 'seg' && !i.add && !i.modify && !i.auto);
+    return simple && total > 0 && Number.isFinite(total) ? (items as Segment[]) : null;
   }
 
   private advance(dt: number): void {
@@ -670,7 +736,9 @@ export class Playback extends Run {
     }
   }
 
-  private apply(now: number): void {
+  /** @internal The value of every channel at a time. */
+  valuesAt(now: number): Value[] {
+    const out: Value[] = [];
     const local = (loop?: Loop) => (this.skipping && loop ? Math.min(now, loop.at + loop.length) : fold(now, loop));
     for (const channel of this.channels) {
       const list = this.tracks.get(channel)!;
@@ -687,12 +755,26 @@ export class Playback extends Run {
       let ms = t - s.at;
       if (wrapped && ms < 0) ms = span(s);
       const rewound = this.dir < 0 && now <= 0;
-      if (this.host.reducedMotion && MOTION.has(s.prop) && !rewound && (ms >= 0 || s.from !== undefined)) ms = span(s);
+      if (
+        this.host.reducedMotion &&
+        (MOTION.has(s.prop) || isOffset(s.prop)) &&
+        !rewound &&
+        (ms >= 0 || s.from !== undefined)
+      )
+        ms = span(s);
       const before = ms < 0 || (ms === 0 && s.dur > 0);
       const v = ms < 0 ? s.path[0]! : sample(s, before ? 0 : ms);
       const moving = !before && ms < span(s);
       const velocity = moving ? (sample(s, ms + 1) - v) * 1000 * this.dir * this.rate : 0;
-      this.host.write(s.actor, s.prop, v, velocity);
+      out.push({ s, v: s.modify && !s.prop.includes('#') ? s.modify(v) : v, velocity });
+    }
+    return out;
+  }
+
+  private apply(now: number): void {
+    const local = (loop?: Loop) => (this.skipping && loop ? Math.min(now, loop.at + loop.length) : fold(now, loop));
+    for (const { s, v, velocity } of this.valuesAt(now)) {
+      this.host.write(s.actor, s.prop, v, velocity, s.add ? s.channel : undefined);
     }
     for (const w of this.watches) {
       const t = local(w.loop);
@@ -707,9 +789,11 @@ export class Playback extends Run {
 
   pause(): void {
     this.paused = true;
+    this.syncMirror();
   }
   resume(): void {
     this.paused = false;
+    this.syncMirror();
     if (!this.held) return;
     this.held = false;
     this.host.wake();
@@ -743,6 +827,7 @@ export class Playback extends Run {
     this.skipping = false;
     this.paused = this.held = false;
     this.advance(0);
+    this.syncMirror();
     this.host.flush();
     this.host.wake();
   }
@@ -776,6 +861,7 @@ export class Playback extends Run {
     if (t > this.time && !this.fire(t)) return;
     this.apply(t);
     this.time = t;
+    this.syncMirror();
     this.host.flush();
     if (reopened && t >= this.plan.total) this.end('completed');
   }
@@ -806,6 +892,7 @@ export class Playback extends Run {
     // Zero velocity so the next spring starts from rest.
     for (const c of this.channels) {
       const s = this.tracks.get(c)![0]!;
+      if (s.add) continue;
       this.host.write(s.actor, s.prop, this.host.read(s.actor, s.prop), 0);
     }
     super.cancel();
@@ -825,7 +912,9 @@ export class Playback extends Run {
     for (const c of this.channels) {
       const list = this.tracks.get(c)!;
       const last = list[list.length - 1]!;
-      put(last.actor, last.prop, this.dir < 0 ? list[0]!.path[0]! : final(last), last.unit);
+      if (last.add) continue;
+      const v = this.dir < 0 ? list[0]!.path[0]! : final(last);
+      put(last.actor, last.prop, last.modify && !last.prop.includes('#') ? last.modify(v) : v, last.unit);
     }
     for (const it of this.events) if (it.due < Infinity && it.kind !== 'call') fx(it);
   }

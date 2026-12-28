@@ -159,7 +159,7 @@ const fake = () => {
   m.play({ actor: 'a', to: { x: 5 }, ...lin });
   m.update(100);
   ok(!('x%' in m.snapshot().actors.a!), 'no empty percentage in saves');
-  throws(() => m.play({ actor: 'a', to: { x: '5em' as never }, ...lin }), 'other units are rejected');
+  throws(() => m.play({ actor: 'a', to: { x: '5deg' as never }, ...lin }), 'angles are not lengths');
 }
 {
   const m = make();

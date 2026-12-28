@@ -103,11 +103,11 @@ noctide.play({ seq: [{ cue: 'pop', with: { actor: 'card' } }, { wait: 500 }] });
 
 ## Properties
 
-- Transforms: `x`, `y`, `z` (px), `rotate` (degrees), `scale`, `scaleX`, `scaleY`
+- Transforms: `x`, `y`, `z` (px or other lengths), `rotate` (degrees), `scale`, `scaleX`, `scaleY`
 - 3D and skew: `rotateX`, `rotateY`, `skewX`, `skewY` (degrees)
 - Filters: `blur` (px), `brightness`, `contrast`, `saturate`, `grayscale`, `sepia`
 - `opacity`
-- CSS variables (numbers only)
+- CSS variables with numbers, lengths or colors
 - Other CSS lengths and colors, such as `width: '50%'` or `backgroundColor: '#0a84ff'`, including `lab()` and `oklch()`
 - Strings with numbers inside, such as `clip-path` and `box-shadow`: both values need the same shape
 
@@ -120,9 +120,32 @@ noctide.play({ actor: list, from: { height: '0px' }, to: { height: 'auto' } });
 noctide.play({ actor: list, to: { height: '0px' } });
 ```
 
-`x` and `y` also take a percentage of the element's own size, such as `x: '-100%'`. A plain value replaces both px and percentage; a relative one changes only its unit. `get()` returns the px part.
+`x`, `y` and `z` also take other lengths, such as `'50vw'` or `'2rem'`. In `x` and `y`, a percentage is of the element's own size, such as `'-100%'`. A plain value replaces every unit; a relative one changes only its own. `get()` returns the px part.
 
 `rotateX`, `rotateY`, `skewX` and `skewY` are written to `transform`, so they replace a `transform` from your stylesheet. For depth, set the CSS `perspective` property on the parent.
+
+`add: true` adds on top of the other animations of a property instead of replacing them. `to` is how much to add, starting from 0. It works on numbers only, and `snapshot()` doesn't save the added part.
+
+```ts
+noctide.play({ actor: card, to: { x: 200 }, duration: 800 });
+noctide.play({ actor: card, to: { y: -20 }, duration: 200, add: true, repeat: 1, yoyo: true });
+```
+
+`modifier` changes each number before it is applied:
+
+```ts
+noctide.play({ actor: card, to: { x: 200 }, modifier: (v) => Math.round(v / 20) * 20 });
+```
+
+Plain objects and SVG attributes work as they are. Prefix attributes with `attr:`.
+
+```ts
+const camera = { zoom: 1 };
+noctide.play({ actor: camera, to: { zoom: 2 } });
+noctide.play({ actor: circle, to: { 'attr:r': 40 } });
+```
+
+Call `removeActor(camera)` when you discard an object.
 
 ## Groups and callbacks
 
@@ -160,6 +183,14 @@ run.speed = 0.5;
 run.progress = 0.25; // 0 to 1
 ```
 
+With `native`, the browser also shows the motion on its own clock (Web Animations API), so it stays smooth while the page is busy:
+
+```ts
+noctide.play({ actor: card, to: { x: 200, opacity: 0.5 }, duration: 600 }, { native: true });
+```
+
+It works for `x`, `y`, `z`, `rotate`, `scale`, skew, `opacity` and filters, including springs and sequences. Cues with other properties, callbacks, commands, effects, `add`, `modifier` or an infinite repeat are played as usual. Another animation on the same element also turns it off.
+
 `seek()` and `progress` also work after the end, leaving the animation paused. With an infinite repeat, `progress` covers the first pass.
 
 ## Scroll and layout
@@ -192,6 +223,12 @@ noctide.flip(list.children, () => item.remove(), { enter: true, leave: true });
 ```
 
 The change passed to `flip` must be synchronous (in React, use `flushSync`).
+
+With `key`, a different element can take the place of another one, such as a thumbnail that becomes a large image. The one that appears starts from the box of the hidden or removed one with the same key.
+
+```ts
+noctide.flip(gallery.children, () => show(photo), { key: (el) => el.getAttribute('data-photo') });
+```
 
 `enter` and `leave` are off by default. `true` fades and scales from `{ opacity: 0, scale: 0.9 }`, or pass your own values, such as `{ opacity: 0, x: -40 }`.
 
@@ -275,7 +312,7 @@ noctide.play(stagger(title.chars, { from: { opacity: 0, y: 24 }, to: { opacity: 
 // instead of a gap, stagger also takes (i) => delay in ms, or options:
 // { each: 40, from: 'center' } ('start', 'end', 'edges', 'random' or an index), and columns for a grid
 
-// values of a plain object, or attributes of an SVG element
+// bind() names an object or SVG element, to use it from JSON cues
 const camera = { zoom: 1 };
 bind(noctide, 'camera', camera, ['zoom']);
 noctide.play({ actor: 'camera', to: { zoom: 2 } });

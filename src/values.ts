@@ -2,8 +2,10 @@ import type { Cue, Target, Targets } from './types.js';
 
 export function listTargets(t: Targets): Target[] {
   // a name is iterable too, and a missing element must still reach the engine's error
-  const many = typeof t !== 'string' && !!t && !('style' in t) && Symbol.iterator in t;
-  return many ? Array.from(t as Iterable<Target>) : [t as Target];
+  if (typeof t === 'string' || !t || 'style' in t || !(Symbol.iterator in t)) return [t as Target];
+  const list = Array.from(t as Iterable<Target>);
+  // a vector that iterates its own numbers is one target
+  return list.length && typeof list[0] === 'number' ? [t as Target] : list;
 }
 
 type Animate = Omit<Extract<Cue, { to: unknown }>, 'actor'>;
