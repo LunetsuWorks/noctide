@@ -2,11 +2,23 @@ export interface SpringConfig {
   stiffness?: number;
   damping?: number;
   mass?: number;
+  /** Roughly the ms it takes to arrive. Replaces stiffness, damping and mass. */
+  duration?: number;
+  /** 0 doesn't overshoot, closer to 1 bounces more. Default 0 with `duration`. */
+  bounce?: number;
 }
 
 /** Analytic spring: a pure function of time, so seek, reverse and skip work. */
 export function spring(cfg: SpringConfig) {
-  const { stiffness: k = 170, damping: c = 18, mass: m = 1 } = cfg;
+  let { stiffness: k = 170, damping: c = 18, mass: m = 1 } = cfg;
+  if (cfg.duration !== undefined || cfg.bounce !== undefined) {
+    const { duration = 500, bounce = 0 } = cfg;
+    if (!(duration > 0 && bounce >= 0 && bounce < 1)) {
+      throw new Error('spring: duration must be > 0 and bounce from 0 to less than 1');
+    }
+    const natural = (2 * Math.PI * 1000) / duration;
+    [k, c, m] = [natural * natural, 2 * (1 - bounce) * natural, 1];
+  }
   if (!(k > 0 && c > 0 && m > 0)) throw new Error('spring: stiffness, damping and mass must be > 0');
   const w = Math.sqrt(k / m),
     z = c / (2 * Math.sqrt(k * m));

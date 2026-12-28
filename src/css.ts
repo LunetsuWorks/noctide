@@ -5,7 +5,8 @@ const FILTERS = ['blur', 'brightness', 'contrast', 'saturate', 'grayscale', 'sep
 /** CSS property written for each native prop. */
 export function cssName(prop: Prop): string {
   if (prop.startsWith('--')) return prop;
-  if (prop === 'x' || prop === 'y') return 'translate';
+  if (['x', 'y', 'z', 'x%', 'y%'].includes(prop)) return 'translate';
+  if (['rotateX', 'rotateY', 'skewX', 'skewY'].includes(prop)) return 'transform';
   if (prop.startsWith('scale')) return 'scale';
   return FILTERS.includes(prop) ? 'filter' : prop;
 }
@@ -206,9 +207,18 @@ export function readCss(el: StyleTarget, name: string): Props | null {
     return raw === '' ? NaN : Number(raw);
   };
   if (name === 'translate') {
-    const [x = 0, y = 0, z = 0] = parts.map((p) => num(p, 'px'));
-    return Number.isFinite(x) && Number.isFinite(y) && z === 0 ? { x, y } : null;
+    const out: Props = {};
+    for (const [i, key] of (['x', 'y'] as const).entries()) {
+      const part = parts[i] ?? '0px';
+      const pct = part.endsWith('%');
+      out[key] = pct ? 0 : num(part, 'px');
+      if (pct) out[`${key}%`] = num(part, '%');
+    }
+    if (parts[2]) out.z = num(parts[2], 'px');
+    return Object.values(out).every(Number.isFinite) ? out : null;
   }
+  // a computed transform is a matrix, which cannot be split back into angles
+  if (name === 'transform') return null;
   if (name === 'scale') {
     const [x = 1, y = x, z = 1] = parts.map((p) => num(p));
     if (!Number.isFinite(x) || !Number.isFinite(y) || z !== 1) return null;

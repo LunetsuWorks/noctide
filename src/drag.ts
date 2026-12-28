@@ -16,6 +16,8 @@ export interface DragOptions {
   bounds?: Element;
   /** Spring back to where it started on release. */
   snap?: boolean | SpringConfig;
+  /** Keep sliding after release. A number sets how far: ms of the release speed, default 325. Ignored with `snap`. */
+  inertia?: boolean | number;
   onStart?: (state: DragState) => void;
   onMove?: (state: DragState) => void;
   /** Runs after `snap` starts, so an animation played here replaces it. */
@@ -31,12 +33,14 @@ export interface DragHost {
   move(to: Point): void;
   /** Returns a check that is true while the spring is still moving. */
   spring(to: Point, velocity: Point, config: SpringConfig): () => boolean;
+  glide(to: Point, duration: number): void;
   error(error: unknown): void;
 }
 
 /** Follows one pointer at a time. Returns the function that detaches it. */
 export function attachDrag(el: HTMLElement, host: DragHost, opts: DragOptions): () => void {
-  const { axis, bounds, snap } = opts;
+  const { axis, bounds, snap, inertia } = opts;
+  const clamp = (v: number, low: number, high: number) => Math.max(low, Math.min(v, high));
   let home: Point = { x: 0, y: 0 };
   let returning: (() => boolean) | undefined;
   let grab:
@@ -75,7 +79,6 @@ export function attachDrag(el: HTMLElement, host: DragHost, opts: DragOptions): 
 
   const move = (e: PointerEvent) => {
     if (!grab || e.pointerId !== grab.id) return;
-    const clamp = (v: number, low: number, high: number) => Math.max(low, Math.min(v, high));
     const x = axis === 'y' ? grab.from.x : clamp(grab.from.x + e.clientX - grab.px, grab.min.x, grab.max.x);
     const y = axis === 'x' ? grab.from.y : clamp(grab.from.y + e.clientY - grab.py, grab.min.y, grab.max.y);
     const dt = (e.timeStamp - grab.time) / 1000;
@@ -94,10 +97,18 @@ export function attachDrag(el: HTMLElement, host: DragHost, opts: DragOptions): 
   const up = (e: PointerEvent) => {
     if (!grab || e.pointerId !== grab.id) return;
     const state = read(grab);
+    const { min, max } = grab;
     // A pointer that rested before release has no speed.
     if (e.type !== 'pointerup' || e.timeStamp - grab.time > 100) state.vx = state.vy = 0;
     grab = undefined;
     if (snap) returning = host.spring(home, { x: state.vx, y: state.vy }, snap === true ? {} : snap);
+    else if (inertia && (state.vx || state.vy)) {
+      const tau = inertia === true ? 325 : inertia;
+      const x = clamp(state.x + (state.vx * tau) / 1000, min.x, max.x);
+      const y = clamp(state.y + (state.vy * tau) / 1000, min.y, max.y);
+      // outExpo lasting 6.93 tau leaves at the release speed
+      host.glide({ x, y }, tau * 6.93);
+    }
     notify(opts.onEnd, state);
   };
   const block = (e: Event) => e.preventDefault();

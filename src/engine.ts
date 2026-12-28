@@ -3,6 +3,7 @@ import { attachDrag, type DragOptions } from './drag.js';
 import type { Ease } from './ease.js';
 import type { SpringConfig } from './spring.js';
 import { compile, Playback, type Host, type SeedInfo } from './playback.js';
+import { spring } from './spring.js';
 import { fromTemplate, join, sameShape, toShape } from './shape.js';
 import type { Run } from './run.js';
 import {
@@ -27,6 +28,8 @@ interface FxState {
   dur?: number;
   layer: Layer;
 }
+const PERCENT = new Set(['x%', 'y%']);
+
 /** Extras that `bind()` puts on its target. */
 interface Bound {
   bound?: ReadonlySet<string>;
@@ -39,6 +42,8 @@ interface Actor {
   velocity: Props;
   fx: Map<string, FxState>;
   cache: Map<string, string>;
+  /** Inline values from before the first write. */
+  original: Map<string, string>;
   seeded: Set<string>;
   units: Record<string, string>;
   anon: boolean;
@@ -76,8 +81,42 @@ export interface ScrollOptions {
   range?: 'cover' | 'contain';
   /** Scroll container. Defaults to the viewport. */
   root?: Element | Document | null;
+  /**
+   * Where progress is 0 and 1, as [point of `el`, point of the viewport], each from 0 (top or left)
+   * to 1 (bottom or right). `start: [0, 0.5]` begins when the top of `el` reaches the middle. Replaces `range`.
+   */
+  start?: [number, number];
+  end?: [number, number];
+  /** Catch up with the scroll softly: the time constant in ms. */
+  smooth?: number;
+  /** Progress values to settle on when scrolling stops, such as [0, 0.5, 1]. */
+  snap?: number[];
   layer?: Layer;
   signal?: AbortSignal;
+}
+export interface QuickOptions {
+  /** How it follows. Default { duration: 300 }. */
+  spring?: SpringConfig;
+  layer?: Layer;
+}
+/** Sends the value toward a new goal. */
+export type QuickTo = ((value: number) => void) & { stop: () => void };
+/** What was set up inside `context()`. */
+export interface Context {
+  /** Also collects what `fn` creates, such as inside an event handler. */
+  add(fn: () => void): void;
+  /** Stops everything and puts the styles back as they were. */
+  revert(): void;
+}
+interface Saved {
+  state: Props;
+  units: Record<string, string>;
+  css: Map<string, string>;
+  fx: Set<string>;
+}
+interface Scope {
+  stops: (() => void)[];
+  saved: Map<Actor, Saved>;
 }
 export interface FlipOptions {
   /** Default 300. Ignored with `spring`. */
@@ -160,7 +199,9 @@ export class Noctide {
   private readonly cues = new Map<string, (params: any) => Cue>();
   private readonly fxLib = new Map<string, Fx>();
   private readonly runs = new Set<Run>();
-  private readonly owners = new Map<string, Playback>();
+  private readonly owners = new Map<string, { lose(channel: string): void }>();
+  private scope: Scope | undefined;
+  private readonly scopes = new Set<() => void>();
   private readonly dirty = new Set<Actor>();
   private readonly auto: boolean;
   private readonly onError: (error: unknown, source: string) => void;
@@ -244,6 +285,7 @@ export class Noctide {
       velocity: {},
       fx: new Map(),
       cache: new Map(),
+      original: new Map(),
       seeded: new Set(),
       units: { ...(el as Bound | null)?.shapes },
       anon,
@@ -276,7 +318,7 @@ export class Noctide {
   private prune(): void {
     for (const [id, a] of this.actors) {
       if (!a.anon || a.fx.size || (a.el as { isConnected?: boolean } | null)?.isConnected !== false) continue;
-      const active = [...this.owners].some(([c, p]) => c.startsWith(`${id}|`) && this.runs.has(p));
+      const active = [...this.owners].some(([c, p]) => c.startsWith(`${id}|`) && (this.runs as Set<unknown>).has(p));
       if (!active) this.removeActor(id);
     }
   }
@@ -286,7 +328,7 @@ export class Noctide {
     const a = this.actors.get(id);
     if (!a) return css?.unit;
     if (css?.shape) return this.seedShape(a, prop.slice(0, prop.lastIndexOf('~')), css.shape);
-    if (!Object.hasOwn(DEFAULTS, prop) && !prop.startsWith('--')) {
+    if (!Object.hasOwn(DEFAULTS, prop) && !prop.startsWith('--') && !PERCENT.has(prop)) {
       if (!prop.includes('#')) return this.seedLength(a, prop, css?.unit);
       this.seedColor(a, prop.slice(0, prop.indexOf('#')));
       return undefined;
@@ -373,6 +415,29 @@ export class Noctide {
     return (a.units[prop] = want);
   }
 
+  private measure(el: StyleTarget | null | undefined, prop: string): number {
+    const style = el?.style as (StyleTarget['style'] & { getPropertyValue?: (n: string) => string }) | undefined;
+    const before = style?.getPropertyValue?.(prop) ?? '';
+    style?.setProperty(prop, 'auto');
+    const found = el ? Number.parseFloat(readText(el, prop) ?? '') : NaN;
+    if (before) style?.setProperty(prop, before);
+    else style?.removeProperty(prop);
+    if (!Number.isFinite(found)) throw new Error(`Cannot measure ${prop}: auto (is the element displayed?)`);
+    return found;
+  }
+
+  /** Drops a fixed size, so the element follows its content again. */
+  private unsize(id: string, prop: Prop): void {
+    const a = this.actors.get(id);
+    if (!a) return;
+    delete a.state[prop];
+    delete a.units[prop];
+    delete a.velocity[prop];
+    a.seeded.delete(prop);
+    a.cache.delete(prop);
+    a.el?.style.setProperty(prop, 'auto');
+  }
+
   private value(id: string, prop: Prop): number {
     return this.actors.get(id)?.state[prop] ?? DEFAULTS[prop as NativeProp] ?? 0;
   }
@@ -402,7 +467,169 @@ export class Noctide {
     const loop = { fn, layer };
     this.loops.add(loop);
     this.wake();
-    return () => void this.loops.delete(loop);
+    const stop = () => void this.loops.delete(loop);
+    this.scope?.stops.push(stop);
+    return stop;
+  }
+
+  /**
+   * For values that change all the time, such as following the pointer: returns a function that
+   * sends `prop` toward a new value with a spring, without creating an animation each time.
+   */
+  quickTo(target: Target, prop: NativeProp | `--${string}`, opts: QuickOptions = {}): QuickTo {
+    if (!Object.hasOwn(DEFAULTS, prop) && !prop.startsWith('--')) {
+      throw new Error(`quickTo: "${prop}" is not a number property`);
+    }
+    const { layer = 'ui' } = opts;
+    const motion = spring(opts.spring ?? { duration: 300 });
+    const pending = new Map<StyleTarget, string>();
+    const id = this.resolve(target, pending);
+    for (const [el, newId] of pending) this.register(newId, el, {}, true);
+    const channel = `${id}|${prop}`;
+    const scope = this.scope;
+    let goal = 0,
+      speed = 0,
+      stop: (() => void) | undefined;
+    const halt = () => {
+      stop?.();
+      stop = undefined;
+      speed = 0;
+    };
+    const owner = { lose: (c: string) => c === channel && halt() };
+    const write = (v: number) => {
+      const a = this.actors.get(id);
+      if (!a) return halt();
+      a.velocity[prop] = speed;
+      a.state[prop] = v;
+      this.dirty.add(a);
+    };
+    const step = (dt: number) => {
+      const from = this.value(id, prop);
+      const sec = dt / 1000;
+      const v = motion.at(from, goal, speed, sec);
+      speed = (motion.at(from, goal, speed, sec + 0.001) - v) * 1000;
+      if (Math.abs(goal - v) < 0.001 && Math.abs(speed) < 0.01) {
+        halt();
+        write(goal);
+      } else write(v);
+    };
+    const set = ((value: number) => {
+      if (!Number.isFinite(value) || !this.actors.has(id)) return;
+      this.track(id, scope);
+      const old = this.owners.get(channel);
+      if (old !== owner) {
+        this.owners.set(channel, owner);
+        old?.lose(channel);
+      }
+      this.seed(id, prop);
+      goal = value;
+      if (this.reducedMotion) {
+        halt();
+        write(value);
+        this.flush();
+      } else if (!stop) {
+        speed = this.actors.get(id)!.velocity[prop] ?? 0;
+        stop = this.onFrame(step, layer);
+      }
+    }) as QuickTo;
+    set.stop = halt;
+    scope?.stops.push(halt);
+    return set;
+  }
+
+  /**
+   * Runs `setup` and remembers the animations, drags, frame callbacks and scroll or view triggers
+   * it creates. `revert()` removes them and restores the styles. `setup` may return its own cleanup.
+   * Code that runs later, such as in an event handler, is only collected through `add()`.
+   */
+  context(setup: (context: Context) => void | (() => void)): Context {
+    const scope: Scope = { stops: [], saved: new Map() };
+    let reverted = false;
+    const collect = (fn: () => void | (() => void)) => {
+      const outer = this.scope;
+      this.scope = scope;
+      try {
+        const cleanup = fn();
+        if (typeof cleanup === 'function') scope.stops.push(cleanup);
+      } finally {
+        this.scope = outer;
+      }
+    };
+    const context: Context = {
+      add: (fn) => {
+        if (!reverted) collect(fn);
+      },
+      revert: () => {
+        if (reverted) return;
+        reverted = true;
+        for (const stop of scope.stops.reverse()) {
+          try {
+            stop();
+          } catch (err) {
+            this.onError(err, 'revert');
+          }
+        }
+        for (const [actor, saved] of scope.saved) this.putBack(actor, saved);
+      },
+    };
+    this.scope?.stops.push(context.revert);
+    collect(() => setup(context));
+    return context;
+  }
+
+  /**
+   * Runs `setup` as a context while the media query matches, reverts it when it stops matching,
+   * and runs it again when it matches again. Returns the function that removes the rule.
+   */
+  media(query: string, setup: (context: Context) => void | (() => void)): () => void {
+    if (typeof matchMedia !== 'function') return () => {};
+    const list = matchMedia(query);
+    let active: Context | undefined;
+    const sync = () => {
+      if (list.matches && !active) active = this.context(setup);
+      else if (!list.matches && active) {
+        active.revert();
+        active = undefined;
+      }
+    };
+    const stop = () => {
+      list.removeEventListener('change', sync);
+      this.scopes.delete(stop);
+      active?.revert();
+      active = undefined;
+    };
+    list.addEventListener('change', sync);
+    this.scopes.add(stop);
+    this.scope?.stops.push(stop);
+    sync();
+    return stop;
+  }
+
+  /** Remembers how an actor was before the current context first touched it. */
+  private track(id: string, scope = this.scope): void {
+    const a = this.actors.get(id);
+    if (!a || !scope || scope.saved.has(a)) return;
+    scope.saved.set(a, {
+      state: { ...a.state },
+      units: { ...a.units },
+      css: new Map(a.cache),
+      fx: new Set(a.fx.keys()),
+    });
+  }
+
+  private putBack(a: Actor, saved: Saved): void {
+    for (const key of a.fx.keys()) if (!saved.fx.has(key)) a.fx.delete(key);
+    for (const name of new Set([...a.cache.keys(), ...a.original.keys()])) {
+      const value = saved.css.get(name) ?? a.original.get(name);
+      if (value) a.el?.style.setProperty(name, value);
+      else a.el?.style.removeProperty(name);
+    }
+    a.cache = new Map(saved.css);
+    a.state = { ...saved.state };
+    a.units = { ...saved.units };
+    a.velocity = {};
+    a.seeded.clear();
+    this.dirty.delete(a);
   }
 
   get(target: Target, prop: Prop): number {
@@ -471,6 +698,7 @@ export class Noctide {
     run = this.play(cue, { ...opts, hold: true });
     if (run.held) {
       observer.observe(el);
+      this.scope?.stops.push(stop);
       opts.signal?.addEventListener('abort', stop, { once: true });
       watch();
     }
@@ -483,12 +711,17 @@ export class Noctide {
    */
   onScroll(el: Element, cue: Cue, opts: ScrollOptions = {}): Playback {
     if (!el) throw new Error('Invalid element (did querySelector find anything?)');
-    const { range = 'cover', root, axis = 'y' } = opts;
+    const { range = 'cover', root, axis = 'y', start, end, smooth = 0, snap } = opts;
+    if ((start === undefined) !== (end === undefined)) throw new Error('onScroll: give both start and end');
     const x = axis === 'x';
     const box = root && (x ? 'clientWidth' : 'clientHeight') in root ? (root as Element) : undefined;
     const win = typeof window === 'object' ? window : undefined;
     const target = box ?? win;
     const run = this.play(cue, { ...opts, hold: true });
+    if (!Number.isFinite(run.duration)) {
+      run.cancel();
+      throw new Error('onScroll: the cue cannot repeat forever');
+    }
     if (!target) {
       run.skip();
       this.flush();
@@ -497,7 +730,36 @@ export class Noctide {
     if (!run.held) return run;
 
     let resizer: ResizeObserver | undefined;
+    let goal = 0,
+      shown: number | undefined,
+      follow: (() => void) | undefined,
+      idle: ReturnType<typeof setTimeout> | undefined;
+    const show = (p: number) => {
+      shown = p;
+      run.seek(p * run.duration);
+      this.flush();
+    };
+    const chase = (dt: number) => {
+      const next = goal + (shown! - goal) * Math.exp(-dt / smooth);
+      const there = Math.abs(goal - next) < 0.0005;
+      show(there ? goal : next);
+      if (there || run.reason || !run.held) {
+        follow?.();
+        follow = undefined;
+      }
+    };
+    /** Scrolls to the closest snap point; `length` is the px between progress 0 and 1. */
+    const settle = (length: number) => {
+      if (!snap?.length || goal <= 0 || goal >= 1) return;
+      const nearest = snap.reduce((a, b) => (Math.abs(b - goal) < Math.abs(a - goal) ? b : a));
+      const by = (nearest - goal) * length;
+      if (Math.abs(by) < 1) return;
+      const behavior = this.reducedMotion ? 'auto' : 'smooth';
+      (box ?? win!).scrollBy({ [x ? 'left' : 'top']: by, behavior });
+    };
     const detach = () => {
+      follow?.();
+      clearTimeout(idle);
       target.removeEventListener('scroll', sync);
       target.removeEventListener('resize', sync);
       win?.removeEventListener('resize', sync);
@@ -513,11 +775,24 @@ export class Noctide {
       const top = rect[edge] - (box ? box.getBoundingClientRect()[edge] + box[x ? 'clientLeft' : 'clientTop'] : 0);
       const height = x ? rect.width : rect.height;
       let p: number;
-      if (range === 'cover') p = (view - top) / (view + height);
+      let length = range === 'cover' ? view + height : Math.abs(height - view);
+      if (start && end) {
+        // px still to scroll before the point of `el` meets the point of the viewport
+        const left = ([own, port]: [number, number]) => top + own * height - port * view;
+        length = (end[0] - start[0]) * height - (end[1] - start[1]) * view;
+        // an end that comes before the start makes a single switch
+        p = length > 0 ? -left(start) / length : Number(left(start) <= 0);
+      } else if (range === 'cover') p = (view - top) / (view + height);
       else if (height > view) p = -top / (height - view);
       else p = view > height ? (view - height - top) / (view - height) : Number(top <= 0);
-      run.seek(Math.max(0, Math.min(p, 1)) * run.duration);
-      this.flush();
+      goal = Math.max(0, Math.min(p, 1));
+      // the first position is shown as it is
+      if (!smooth || this.reducedMotion || shown === undefined) show(goal);
+      else follow ??= this.onFrame(chase, run.layer);
+      if (snap) {
+        clearTimeout(idle);
+        idle = setTimeout(settle, 150, length);
+      }
     };
     target.addEventListener('scroll', sync, { passive: true });
     win?.addEventListener('resize', sync, { passive: true });
@@ -526,6 +801,7 @@ export class Noctide {
       resizer.observe(el);
     }
     void run.finished.then(detach);
+    this.scope?.stops.push(detach);
     sync();
     return run;
   }
@@ -621,7 +897,7 @@ export class Noctide {
       return { el, done: this.keep(el as HTMLElement, parent, rect, width, height, rest) };
     });
 
-    const run = this.play({ par }, opts);
+    const run = this.start({ par }, opts, true);
     for (const { el, rest } of moved) this.flips.set(el, { rest, run });
     for (const { el, rest } of entered) this.fades.set(el, { rest, run });
     for (const { done } of exits) void run.finished.then(done);
@@ -667,14 +943,15 @@ export class Noctide {
       el as HTMLElement,
       {
         position: () => ({ x: this.get(target, 'x'), y: this.get(target, 'y') }),
-        move: (to) => void this.play({ actor: target, to }, { layer }),
+        move: (to) => void this.start({ actor: target, to }, { layer }, true),
         spring: (to, velocity, spring) => {
           // The spring starts with the speed of the pointer.
           const a = this.actors.get(this.ids.get(target)!);
           if (a) Object.assign(a.velocity, velocity);
-          const run = this.play({ actor: target, to, spring }, { layer });
+          const run = this.start({ actor: target, to, spring }, { layer }, true);
           return () => run.reason === null;
         },
+        glide: (to, duration) => void this.start({ actor: target, to, duration, ease: 'outExpo' }, { layer }, true),
         error: (err) => this.onError(err, 'drag'),
       },
       opts,
@@ -686,26 +963,53 @@ export class Noctide {
       detach();
     };
     this.drags.set(el, stop);
+    this.track(this.ids.get(target) ?? this.hold(target));
+    this.scope?.stops.push(stop);
     opts.signal?.addEventListener('abort', stop, { once: true });
     return stop;
   }
 
+  private hold(el: StyleTarget): string {
+    const pending = new Map<StyleTarget, string>();
+    const id = this.resolve(el, pending);
+    for (const [target, newId] of pending) this.register(newId, target, {}, true);
+    return id;
+  }
+
   play(cue: Cue, opts: { layer?: Layer; signal?: AbortSignal; hold?: boolean } = {}): Playback {
+    return this.start(cue, opts);
+  }
+
+  /** `keepPercent`: numbers in `x` and `y` leave their percentage part alone. */
+  private start(
+    cue: Cue,
+    opts: { layer?: Layer; signal?: AbortSignal; hold?: boolean },
+    keepPercent = false,
+  ): Playback {
     this.prune();
     const pending = new Map<StyleTarget, string>();
-    const plan = compile(cue, {
-      resolve: (t) => this.resolve(t, pending),
-      hasFx: (n) => this.fxLib.has(n),
-      hasCommand: (n) => this.commands.has(n),
-      cue: (name, params) => {
-        const make = this.cues.get(name);
-        if (!make) throw new Error(`Unknown cue: "${name}"`);
-        return make(params);
+    const plan = compile(
+      cue,
+      {
+        resolve: (t) => this.resolve(t, pending),
+        hasFx: (n) => this.fxLib.has(n),
+        hasCommand: (n) => this.commands.has(n),
+        cue: (name, params) => {
+          const make = this.cues.get(name);
+          if (!make) throw new Error(`Unknown cue: "${name}"`);
+          return make(params);
+        },
+        bound: (id) => (this.actors.get(id)?.el as Bound | null | undefined)?.bound,
+        measure: (id, prop) => {
+          const el = this.actors.get(id)?.el ?? [...pending].find(([, other]) => other === id)?.[0];
+          return this.measure(el, prop);
+        },
       },
-      bound: (id) => (this.actors.get(id)?.el as Bound | null | undefined)?.bound,
-    });
+      keepPercent,
+    );
     // Register only after the whole cue validates.
     for (const [el, id] of pending) this.register(id, el, {}, true);
+    for (const item of plan.items) if ('actor' in item) this.track(item.actor);
     const layer = opts.layer ?? 'scene';
     const abort = () => run.cancel();
     const run: Playback = new Playback(
@@ -729,6 +1033,14 @@ export class Noctide {
       run.cancel();
       return run;
     }
+    this.scope?.stops.push(() => {
+      run.cancel();
+      // a finished run must not come back through reverse() or seek()
+      for (const c of [...run.channels]) {
+        if (this.owners.get(c) === run) this.owners.delete(c);
+        run.lose(c);
+      }
+    });
     opts.signal?.addEventListener('abort', abort, { once: true });
     this.runs.add(run);
 
@@ -755,6 +1067,7 @@ export class Noctide {
     const run = create((r) => this.runs.delete(r));
     this.keyed.set(key, run);
     this.runs.add(run);
+    this.scope?.stops.push(() => run.cancel());
     this.wake();
     return run;
   }
@@ -810,6 +1123,7 @@ export class Noctide {
         this.onError(err, 'frame');
       }
     }
+    this.flush();
   }
 
   /** Settled state: saving mid-transition stores the destination. */
@@ -819,7 +1133,7 @@ export class Noctide {
     const fx = new Map<string, Snapshot['fx'][number]>();
     for (const [id, a] of this.actors) {
       if (a.anon) continue;
-      actors[id] = { ...a.state };
+      actors[id] = Object.fromEntries(Object.entries(a.state).filter(([k, v]) => v !== 0 || !PERCENT.has(k)));
       if (Object.keys(a.units).length) units[id] = { ...a.units };
       for (const f of a.fx.values()) {
         if (f.dur === undefined)
@@ -883,6 +1197,7 @@ export class Noctide {
   }
 
   destroy(): void {
+    for (const stop of [...this.scopes]) stop();
     this.loops.clear();
     for (const stop of [...this.drags.values()]) stop();
     this.finishLeaving();
@@ -907,6 +1222,8 @@ export class Noctide {
         return engine.reducedMotion;
       },
       wake: () => engine.wake(),
+      flush: () => engine.flush(),
+      release: (id, prop) => engine.unsize(id, prop),
       read: (id, prop) => engine.value(id, prop),
       seed: (id, prop, css) => engine.seed(id, prop, css),
       velocity: (id, prop) => engine.actors.get(id)?.velocity[prop] ?? 0,
@@ -981,6 +1298,10 @@ export class Noctide {
         a.el!.style.removeProperty(name);
         a.cache.delete(name);
       } else {
+        if (!a.original.has(name)) {
+          const style = a.el!.style as { getPropertyValue?: (n: string) => string };
+          a.original.set(name, style.getPropertyValue?.(name) ?? '');
+        }
         a.el!.style.setProperty(name, value);
         a.cache.set(name, value);
       }
@@ -988,7 +1309,18 @@ export class Noctide {
     const n = (v: number) => String(Math.round(v * 10000) / 10000);
 
     // Individual properties leave the user's transform intact.
-    set('translate', moving || has('x', 'y') ? `${n(x)}px ${n(y)}px` : null);
+    const length = (px: number, pct?: number) => (pct ? `calc(${n(pct)}% + ${n(px)}px)` : `${n(px)}px`);
+    const depth = s.z === undefined ? '' : ` ${n(s.z)}px`;
+    set(
+      'translate',
+      moving || has('x', 'y', 'z', 'x%', 'y%') ? `${length(x, s['x%'])} ${length(y, s['y%'])}${depth}` : null,
+    );
+    // There is no individual property for these, so they use transform.
+    const turns: string[] = [];
+    for (const p of ['rotateX', 'rotateY', 'skewX', 'skewY'] as const) {
+      if (has(p)) turns.push(`${p}(${n(s[p]!)}deg)`);
+    }
+    if (turns.length) set('transform', turns.join(' '));
     set('rotate', moving || has('rotate') ? `${n(rotate)}deg` : null);
     set(
       'scale',
@@ -1007,7 +1339,7 @@ export class Noctide {
     const colors = new Map<string, number[]>();
     const shapes = new Map<string, number[]>();
     for (const [k, v] of Object.entries(s)) {
-      if (v === undefined || Object.hasOwn(DEFAULTS, k)) continue;
+      if (v === undefined || Object.hasOwn(DEFAULTS, k) || PERCENT.has(k)) continue;
       const tilde = k.lastIndexOf('~');
       if (tilde > 0) {
         const name = k.slice(0, tilde);

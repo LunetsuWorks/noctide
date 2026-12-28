@@ -326,8 +326,9 @@ async function main() {
     await p.finished;
     comp.translate = '-50% -50%';
     const q = new Noctide({ autoStart: false, reducedMotion: false, onError: (_, s) => errs.push(s) });
-    q.play({ actor: Object.assign(fake(), { nodeType: 1 }), to: { x: 5 } });
-    ok(errs.length === 1 && errs[0] === 'css:translate', 'warns about translate in %');
+    const centred = Object.assign(fake(), { nodeType: 1 });
+    q.play({ actor: centred, to: { x: '+=5' } });
+    ok(errs.length === 0 && centred.css.translate === 'calc(-50% + 5px) calc(-50% + 0px)', 'keeps translate in %');
     g.getComputedStyle = real;
   }
   {

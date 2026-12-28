@@ -31,6 +31,14 @@
     "./typewriter": {
       "types": "./dist/src/typewriter.d.ts",
       "default": "./dist/src/typewriter.js"
+    },
+    "./path": {
+      "types": "./dist/src/path.d.ts",
+      "default": "./dist/src/path.js"
+    },
+    "./morph": {
+      "types": "./dist/src/morph.d.ts",
+      "default": "./dist/src/morph.js"
     }
   },
   "files": [
@@ -39,7 +47,7 @@
   "sideEffects": false,
   "scripts": {
     "build": "tsc",
-    "test": "tsc && node dist/test/engine.test.js && node dist/test/reach.test.js && node dist/test/rope.test.js && node dist/test/extras.test.js && node dist/test/features.test.js",
+    "test": "tsc && node dist/test/engine.test.js && node dist/test/reach.test.js && node dist/test/rope.test.js && node dist/test/extras.test.js && node dist/test/features.test.js && node dist/test/controls.test.js && node dist/test/motion.test.js && node dist/test/shapes.test.js",
     "prepublishOnly": "npm test"
   },
   "devDependencies": {

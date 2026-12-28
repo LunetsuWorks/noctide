@@ -4,7 +4,12 @@ import type { SpringConfig } from './spring.js';
 export const DEFAULTS = {
   x: 0,
   y: 0,
+  z: 0,
   rotate: 0,
+  rotateX: 0,
+  rotateY: 0,
+  skewX: 0,
+  skewY: 0,
   scale: 1,
   scaleX: 1,
   scaleY: 1,
@@ -40,14 +45,23 @@ export type CssValue = number | string;
 type Numeric = { [P in NativeProp | `--${string}`]?: number };
 /** A change from the starting value, such as '+=50', '-=10' or '*=2'. */
 export type Relative = `${'+' | '-' | '*'}=${number}`;
+/** A value worked out for each target: `(i) => i * 20`. */
+export type PerTarget<T> = T | ((index: number, count: number) => T);
+/** `x` and `y` are px, or a percentage of the element's own size. */
+type Offsets = { x?: number | `${number}%`; y?: number | `${number}%` };
+type Step = number | Relative | `${number}%` | `${'+' | '-' | '*'}=${number}%`;
 /** Native props and variables are numbers. Other CSS properties also take lengths and colors. */
-export type To = { [P in keyof Numeric]?: number | Relative | (number | Relative)[] } & {
-  [css: string]: CssValue | CssValue[] | undefined;
+export type To = { [P in keyof Numeric]?: PerTarget<Step> | PerTarget<Step>[] } & {
+  [css: string]: PerTarget<CssValue> | PerTarget<CssValue>[] | undefined;
 };
-export type From = Numeric & { [css: string]: CssValue | undefined };
+export type From = { [P in keyof Numeric]?: PerTarget<number | (P extends keyof Offsets ? `${number}%` : number)> } & {
+  [css: string]: PerTarget<CssValue> | undefined;
+};
 
 /** A name registered with `actor()`, or the element itself. */
 export type Target = string | StyleTarget;
+/** One target, or several that get the same animation. */
+export type Targets = Target | Iterable<Target>;
 
 /**
  * Where a seq/par child starts: ms from group start, a label, '<' (previous start)
@@ -67,7 +81,7 @@ export interface Timing {
   onComplete?: () => void;
 }
 export interface Looping {
-  /** Extra times the group plays. */
+  /** Extra times the group plays. `Infinity` (or -1, for JSON) never ends. */
   repeat?: number;
   /** Every other time, the group plays backwards. */
   yoyo?: boolean;
@@ -76,13 +90,18 @@ export interface Looping {
 export type Cue = Timing &
   (
     | {
-        actor: Target;
+        actor: Targets;
         /** Number is the target; array is keyframes. */
         to: To;
         from?: From;
         duration?: number;
         ease?: Ease;
-        delay?: number;
+        /** When each keyframe is reached, from above 0 up to 1. Default: evenly spaced. */
+        times?: number[];
+        /** One curve per keyframe, for the stretch that ends on it. `ease` then defaults to linear. */
+        eases?: Ease[];
+        delay?: PerTarget<number>;
+        /** Extra times it plays. `Infinity` (or -1, for JSON) never ends. */
         repeat?: number;
         yoyo?: boolean;
         /** Replaces duration/ease. */
@@ -92,8 +111,8 @@ export type Cue = Timing &
     | ({ par: Cue[] } & Looping)
     | { wait: number }
     | { call: string | ((context: { skipping: boolean }) => void); arg?: unknown; onSkip?: 'run' | 'omit' }
-    | { fx: string; actor: Target; id?: string; duration?: number; params?: FxParams }
-    | { stopFx: string; actor: Target }
+    | { fx: string; actor: Targets; id?: string; duration?: number; params?: FxParams }
+    | { stopFx: string; actor: Targets }
     /** A scene registered with defineCue(), by name. */
     | { cue: string; with?: Record<string, unknown> }
   );

@@ -55,6 +55,26 @@ noctide.play({
 
 Each animation accepts `from`, `duration`, `delay`, `ease`, `repeat`, `yoyo` and `spring`. Use `at` and `label` to position a step inside a group (`at: 'intro+200'`, `at: '<'`, `at: '>-100'`).
 
+`actor` can also be a list, such as `[a, b, c]` or a `NodeList`. A value or `delay` can be a function of each target's position:
+
+```ts
+noctide.play({ actor: dots, to: { y: (i) => i * 20 }, delay: (i) => i * 50 });
+```
+
+`ease` takes a name (including `outElastic` and `outBounce`), a cubic-bezier array, `{ steps: 8 }` or your own function from 0 to 1. With keyframes, `times` says when each one is reached and `eases` gives each stretch its curve:
+
+```ts
+noctide.play({ actor: ball, to: { y: [200, 120] }, times: [0.6, 1], eases: ['inQuad', 'outQuad'], duration: 800 });
+```
+
+A spring takes `stiffness`, `damping` and `mass`, or `duration` (about how long it takes to arrive) and `bounce` (0 to less than 1).
+
+`repeat: Infinity` (or `-1` in JSON) never ends, on an animation or a group. Nothing can follow it in a `seq`, and `finished` only resolves if you `skip()` or `cancel()` it. Cancel it when you remove its element.
+
+```ts
+noctide.play({ actor: dot, to: { opacity: 0.2 }, duration: 600, repeat: Infinity, yoyo: true });
+```
+
 To reuse an animation, write a function that returns it:
 
 ```ts
@@ -83,7 +103,8 @@ noctide.play({ seq: [{ cue: 'pop', with: { actor: 'card' } }, { wait: 500 }] });
 
 ## Properties
 
-- Transforms: `x`, `y` (px), `rotate` (degrees), `scale`, `scaleX`, `scaleY`
+- Transforms: `x`, `y`, `z` (px), `rotate` (degrees), `scale`, `scaleX`, `scaleY`
+- 3D and skew: `rotateX`, `rotateY`, `skewX`, `skewY` (degrees)
 - Filters: `blur` (px), `brightness`, `contrast`, `saturate`, `grayscale`, `sepia`
 - `opacity`
 - CSS variables (numbers only)
@@ -91,6 +112,17 @@ noctide.play({ seq: [{ cue: 'pop', with: { actor: 'card' } }, { wait: 500 }] });
 - Strings with numbers inside, such as `clip-path` and `box-shadow`: both values need the same shape
 
 A value can be relative to where it starts: `'+=50'`, `'-=10'` or `'*=2'`.
+
+`width` and `height` can go to `'auto'`, to open a list for example. The size is measured when `play()` is called, and afterwards the element follows its content again. Hide the overflow in your CSS.
+
+```ts
+noctide.play({ actor: list, from: { height: '0px' }, to: { height: 'auto' } });
+noctide.play({ actor: list, to: { height: '0px' } });
+```
+
+`x` and `y` also take a percentage of the element's own size, such as `x: '-100%'`. A plain value replaces both px and percentage; a relative one changes only its unit. `get()` returns the px part.
+
+`rotateX`, `rotateY`, `skewX` and `skewY` are written to `transform`, so they replace a `transform` from your stylesheet. For depth, set the CSS `perspective` property on the parent.
 
 ## Groups and callbacks
 
@@ -123,7 +155,12 @@ run.seek(800);
 run.reverse();
 run.skip();   // jump to the end
 run.cancel(); // stop where it is
+run.restart(); // from the start again
+run.speed = 0.5;
+run.progress = 0.25; // 0 to 1
 ```
+
+`seek()` and `progress` also work after the end, leaving the animation paused. With an infinite repeat, `progress` covers the first pass.
 
 ## Scroll and layout
 
@@ -138,6 +175,14 @@ noctide.onView(card, { actor: card, to: { x: 40 }, duration: 400 }, { leave: 're
 noctide.onScroll(article, {
   actor: bar, from: { width: '0%' }, to: { width: '100%' }, duration: 1000, ease: 'linear',
 });
+
+// Choose where it starts and ends, follow softly and settle on points.
+// [0, 1] is the top of the element at the bottom of the viewport.
+noctide.onScroll(
+  section,
+  { actor: track, to: { x: '-50%' }, duration: 1000, ease: 'linear' },
+  { start: [0, 0], end: [1, 1], smooth: 120, snap: [0, 0.5, 1] },
+);
 
 // Animate a layout change (FLIP)
 noctide.flip(list.children, () => list.append(list.firstElementChild!));
@@ -171,6 +216,36 @@ Works with mouse, touch and pen. The element moves through `x` and `y`.
 - `bounds` keeps it inside another element.
 - `snap: true` springs it back on release, or pass a spring config.
 - `onStart`, `onMove` and `onEnd` receive the position and the speed in px per second.
+- `inertia: true` keeps it sliding after release; a number changes how far. Ignored with `snap`.
+
+To follow something that changes all the time, `quickTo` avoids creating an animation for every value:
+
+```ts
+const followX = noctide.quickTo(dot, 'x', { spring: { duration: 250 } });
+addEventListener('pointermove', (e) => followX(e.clientX));
+followX.stop();
+```
+
+## Cleanup and screen sizes
+
+`context` collects the animations, drags, frame callbacks and scroll or view triggers created inside it. `revert()` removes them and restores the styles. Use `add` for things created later, and return a function for your own cleanup.
+
+```ts
+const page = noctide.context(() => {
+  noctide.drag(card);
+  const title = splitText(heading);
+  return () => title.revert();
+});
+page.revert();
+```
+
+`media` does the same while a media query matches:
+
+```ts
+noctide.media('(min-width: 800px)', () => {
+  noctide.play({ actor: menu, from: { x: '-100%' }, to: { x: 0 } });
+});
+```
 
 ## Effects
 
@@ -197,7 +272,8 @@ const noctide = new Noctide();
 const title = splitText(document.querySelector('h1')!);
 noctide.play(stagger(title.chars, { from: { opacity: 0, y: 24 }, to: { opacity: 1, y: 0 } }, 30));
 // there is also title.words, and title.lines() groups the words by line
-// instead of a gap, stagger also takes (i) => delay in ms
+// instead of a gap, stagger also takes (i) => delay in ms, or options:
+// { each: 40, from: 'center' } ('start', 'end', 'edges', 'random' or an index), and columns for a grid
 
 // values of a plain object, or attributes of an SVG element
 const camera = { zoom: 1 };
@@ -296,6 +372,33 @@ With one element per link, `segments(cable.points)` gives each one its `x`, `y`,
 
 On your own loop, pausing a Noctide run does not pause it. Call `step` inside `noctide.onFrame()` to pause it with `speed`. There are no collisions.
 
+### Path
+
+`motionPath` returns a cue that moves an element along an SVG path. `rotate: true` makes it face the way it goes.
+
+```ts
+import { motionPath } from 'noctide/path';
+
+noctide.play(motionPath(plane, document.querySelector('#route')!, { duration: 2000, rotate: true }));
+```
+
+`x` and `y` are measured from the start of the path, so place the element there. Use `absolute: true` to use the path's coordinates.
+
+### Morph
+
+`morph` turns two different outlines into strings that can be animated into each other.
+
+```ts
+import { bind } from 'noctide';
+import { morph } from 'noctide/morph';
+
+const [from, to] = morph(star, circle); // two <path> elements
+bind(noctide, 'shape', star, ['d']);
+noctide.play({ actor: 'shape', from: { d: from }, to: { d: to } });
+```
+
+The result is made of straight segments; raise `points` for more detail. Holes and separate pieces are not supported.
+
 ## More
 
 - **Commands:** run your own code from a sequence with `noctide.command()`
@@ -318,3 +421,4 @@ npm test
 ## License
 
 [MIT](LICENSE) © 2026 Tsukache (Lunetsu Works)
+

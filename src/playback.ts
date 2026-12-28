@@ -4,6 +4,7 @@ import { Run } from './run.js';
 import type { Cue, Layer, Prop, Props, FxParams, Target } from './types.js';
 import { checkProp, knownUnit, parseValue, toKebab, type Parsed } from './css.js';
 import { DEFAULTS } from './types.js';
+import { listTargets, valuesFor } from './values.js';
 import { sameShape, template, toShape, type Shape } from './shape.js';
 
 export interface Segment {
@@ -18,6 +19,8 @@ export interface Segment {
   ease: (t: number) => number;
   repeat: number;
   yoyo: boolean;
+  times?: number[];
+  eases?: ((t: number) => number)[];
   spring?: ReturnType<typeof spring>;
   /** CSS lengths and composite values. No `unit` keeps the element's current one. */
   css?: SeedInfo;
@@ -27,6 +30,14 @@ export interface Segment {
   mirror?: boolean;
   /** The step this one repeats. */
   of?: Segment;
+  loop?: Loop;
+  /** Ends on `auto`: the fixed size is dropped when the step completes. */
+  auto?: boolean;
+}
+/** A stretch that plays forever: `length` ms starting at `at`. */
+export interface Loop {
+  at: number;
+  length: number;
 }
 export interface SeedInfo {
   unit?: string;
@@ -39,11 +50,19 @@ export interface Watch {
   dur: number;
   fn: (progress: number) => void;
   mirror?: boolean;
+  loop?: Loop;
 }
 type Track = Segment & { path: number[]; end: number; v0: number; unit?: string };
 type Call = string | ((context: { skipping: boolean }) => void);
 
 const span = (s: Segment) => s.dur * (s.repeat + 1);
+const forever = (repeat: unknown) => repeat === Infinity || repeat === -1;
+/** Where `now` falls inside a loop: the first pass as is, later passes in (at, at + length]. */
+function fold(now: number, loop?: Loop): number {
+  if (!loop || now <= loop.at + loop.length) return now;
+  const past = now - loop.at;
+  return loop.at + (past % loop.length || loop.length);
+}
 
 function valueAt(s: Track, ms: number): number {
   if (ms >= span(s) || s.dur === 0) return s.end;
@@ -58,17 +77,21 @@ function valueAt(s: Track, ms: number): number {
   }
   if (back) p = 1 - p;
   const n = s.path.length - 1,
-    u = s.ease(p) * n;
-  const i = Math.max(0, Math.min(n - 1, Math.floor(u)));
-  return s.path[i]! + (s.path[i + 1]! - s.path[i]!) * (u - i);
+    e = s.ease(p);
+  const start = (i: number) => (i === 0 ? 0 : s.times ? s.times[i - 1]! : i / n);
+  let i = 0;
+  while (i < n - 1 && e >= start(i + 1)) i++;
+  let u = s.times ? (e - start(i)) / (start(i + 1) - start(i)) : e * n - i;
+  if (s.eases) u = s.eases[i]!(u);
+  return s.path[i]! + (s.path[i + 1]! - s.path[i]!) * u;
 }
 const sample = (s: Track, ms: number) => valueAt(s, s.mirror ? span(s) - ms : ms);
 /** Where the step leaves the value. */
 const final = (s: Track) => (s.mirror ? s.path[0]! : s.end);
 export type Event =
-  | { kind: 'call'; at: number; name: Call; arg: unknown; onSkip: 'run' | 'omit' }
-  | { kind: 'fx'; at: number; actor: string; id: string; name: string; dur?: number; params: FxParams }
-  | { kind: 'stopFx'; at: number; actor: string; id: string };
+  | { kind: 'call'; at: number; name: Call; arg: unknown; onSkip: 'run' | 'omit'; loop?: Loop }
+  | { kind: 'fx'; at: number; actor: string; id: string; name: string; dur?: number; params: FxParams; loop?: Loop }
+  | { kind: 'stopFx'; at: number; actor: string; id: string; loop?: Loop };
 export type Item = Segment | Event | Watch;
 
 export interface Plan {
@@ -85,6 +108,8 @@ export interface Catalog {
   cue(name: string, params: Record<string, unknown>): Cue;
   /** The values of a `bind()` actor. */
   bound(actor: string): ReadonlySet<string> | undefined;
+  /** The px that `auto` would give this property now. */
+  measure(actor: string, prop: 'width' | 'height'): number;
 }
 
 const time = (n: number, label: string) => {
@@ -93,7 +118,7 @@ const time = (n: number, label: string) => {
 };
 
 /** Validates everything up front so a bad cue fails as a whole. */
-export function compile(cue: Cue, cat: Catalog): Plan {
+export function compile(cue: Cue, cat: Catalog, keepPercent = false): Plan {
   const items: Item[] = [];
 
   const labels = new Map<string, number>();
@@ -126,6 +151,7 @@ export function compile(cue: Cue, cat: Catalog): Plan {
     for (const child of list) {
       let start = sequential ? end : at;
       if (child.at !== undefined) start = where(child.at, at, prevStart, prevEnd);
+      if (start === Infinity) throw new Error('Nothing can start after an infinite repeat');
       declare(child, start);
       const childEnd = walk(child, start);
       prevStart = start;
@@ -137,8 +163,11 @@ export function compile(cue: Cue, cat: Catalog): Plan {
 
   /** Copies of everything a group added, one set for each extra time. */
   const again = (c: { repeat?: number; yoyo?: boolean }, first: number, at: number, end: number): number => {
+    if (forever(c.repeat)) return loop(first, at, end, !!c.yoyo);
     const repeat = c.repeat ?? 0;
     if (!Number.isInteger(repeat) || repeat < 0) throw new Error(`Invalid repeat: ${repeat}`);
+    if (repeat && end === Infinity) throw new Error('A group with an infinite step cannot repeat');
+    if (!repeat) return end;
     const length = end - at;
     const once = items.slice(first);
     for (let k = 1; k <= repeat; k++) {
@@ -156,16 +185,37 @@ export function compile(cue: Cue, cat: Catalog): Plan {
     return end + length * repeat;
   };
 
+  /** Turns everything added since `first` into a stretch that never ends. */
+  const loop = (first: number, at: number, end: number, yoyo: boolean): number => {
+    if (end === Infinity || items.slice(first).some((it) => it.loop)) {
+      throw new Error('An infinite repeat cannot contain another one');
+    }
+    // there and back is one pass
+    if (yoyo) end = again({ repeat: 1, yoyo }, first, at, end);
+    const length = end - at;
+    if (!(length > 0)) throw new Error('An infinite repeat needs a duration');
+    const stretch = { at, length };
+    for (const it of items.slice(first)) it.loop = stretch;
+    return Infinity;
+  };
+
   const callback = (at: number, fn?: () => void) => {
-    if (fn) items.push({ kind: 'call', at, name: () => fn(), arg: undefined, onSkip: 'run' });
+    if (fn && at !== Infinity) items.push({ kind: 'call', at, name: () => fn(), arg: undefined, onSkip: 'run' });
   };
 
   let depth = 0;
   const walk = (c: Cue, at: number): number => {
-    const start = 'to' in c ? at + time(c.delay ?? 0, 'delay') : at;
+    let start = at;
+    if ('to' in c) {
+      const count = typeof c.actor === 'string' ? 1 : listTargets(c.actor).length;
+      const delays = Array.from({ length: count }, (_, i) =>
+        time((valuesFor(c, i, count).delay as number | undefined) ?? 0, 'delay'),
+      );
+      if (delays.length) start = at + Math.min(...delays);
+    }
     callback(start, c.onStart);
     const end = step(c, at);
-    if (c.onUpdate) items.push({ kind: 'update', at: start, dur: end - start, fn: c.onUpdate });
+    if (c.onUpdate && end !== Infinity) items.push({ kind: 'update', at: start, dur: end - start, fn: c.onUpdate });
     callback(end, c.onComplete);
     return end;
   };
@@ -191,32 +241,50 @@ export function compile(cue: Cue, cat: Catalog): Plan {
       return at;
     }
     if ('stopFx' in c) {
-      items.push({ kind: 'stopFx', at, actor: cat.resolve(c.actor), id: c.stopFx });
+      for (const t of listTargets(c.actor)) items.push({ kind: 'stopFx', at, actor: cat.resolve(t), id: c.stopFx });
       return at;
     }
     if ('fx' in c) {
       if (!cat.hasFx(c.fx)) throw new Error(`Unknown effect: "${c.fx}"`);
       const dur = c.duration === undefined ? undefined : time(c.duration, 'duration');
-      items.push({
-        kind: 'fx',
-        at,
-        actor: cat.resolve(c.actor),
-        id: c.id ?? c.fx,
-        name: c.fx,
-        dur,
-        params: { ...c.params, ...(dur === undefined ? {} : { duration: dur }) },
-      });
+      for (const t of listTargets(c.actor)) {
+        items.push({
+          kind: 'fx',
+          at,
+          actor: cat.resolve(t),
+          id: c.id ?? c.fx,
+          name: c.fx,
+          dur,
+          params: { ...c.params, ...(dur === undefined ? {} : { duration: dur }) },
+        });
+      }
       return at + (dur ?? 0);
     }
-    const start = at + time(c.delay ?? 0, 'delay');
+    const targets = listTargets(c.actor);
+    let end = at;
+    targets.forEach((target, i) => {
+      end = Math.max(end, animate(valuesFor(c, i, targets.length), target, at));
+    });
+    return end;
+  };
+
+  const animate = (c: Extract<Cue, { to: unknown }>, target: Target, at: number): number => {
+    const start = at + time((c.delay as number | undefined) ?? 0, 'delay');
+    const first = items.length;
     const sp = c.spring ? spring(c.spring === true ? {} : c.spring) : undefined;
     const dur = sp ? sp.duration : time(c.duration ?? 0, 'duration');
-    const repeat = c.repeat ?? 0;
-    // Cues must end; infinite loops belong to fx.
+    const infinite = forever(c.repeat);
+    const repeat = infinite ? 0 : (c.repeat ?? 0);
     if (!Number.isInteger(repeat) || repeat < 0) throw new Error(`Invalid repeat: ${repeat}`);
     const yoyo = c.yoyo ?? false;
-    const ease = resolveEase(c.ease);
-    const id = cat.resolve(c.actor);
+    const ease = resolveEase(c.ease ?? (c.eases ? 'linear' : undefined));
+    const times = c.times;
+    if (times && (times.some((t, i) => !(t > (times[i - 1] ?? 0))) || times[times.length - 1] !== 1)) {
+      throw new Error('times: give increasing values above 0, ending at 1');
+    }
+    const eases = c.eases?.map((e) => resolveEase(e));
+    if (sp && (times || eases)) throw new Error('spring does not accept times or eases');
+    const id = cat.resolve(target);
     const bound = cat.bound(id);
     const norm = (k: string) =>
       bound?.has(k) ? `--${k}` : Object.hasOwn(DEFAULTS, k) || k.startsWith('--') ? k : toKebab(k);
@@ -230,7 +298,15 @@ export function compile(cue: Cue, cat: Catalog): Plan {
       relative?: Segment['relative'],
     ) => {
       if (sp && to.length > 1) throw new Error(`spring does not accept keyframes (${id}.${prop})`);
+      for (const [name, list] of [
+        ['times', times],
+        ['eases', eases],
+      ] as const) {
+        if (list && list.length !== to.length) throw new Error(`${name}: give one per keyframe (${id}.${prop})`);
+      }
       items.push({
+        times,
+        eases,
         kind: 'seg',
         at: start,
         dur,
@@ -281,7 +357,14 @@ export function compile(cue: Cue, cat: Catalog): Plan {
       const list = Array.isArray(raw) ? raw : [raw];
       const split = list.map(operand);
       const relative = split.some(([op]) => op) ? split.map(([op]) => op) : undefined;
-      const values = split.map(([, v]) => v);
+      let values = split.map(([, v]) => v);
+      let auto = false;
+      if ((name === 'width' || name === 'height') && values.includes('auto')) {
+        auto = values[values.length - 1] === 'auto';
+        const size = `${cat.measure(id, name)}px`;
+        values = values.map((v) => (v === 'auto' ? size : v));
+      }
+      if ((name === 'x' || name === 'y') && percent(name, key, values, from, relative, seg)) continue;
       if (Object.hasOwn(DEFAULTS, name) || name.startsWith('--')) {
         if (bound?.has(name.slice(2)) && !relative && [...values, from].some((v) => typeof v === 'string')) {
           composite(name, key, values, from);
@@ -334,12 +417,52 @@ export function compile(cue: Cue, cat: Catalog): Plan {
           { unit },
           relative,
         );
+        (items[items.length - 1] as Segment).auto = auto;
       }
     }
     for (const key of fromMap.keys()) {
       if (!known.has(key)) throw new Error(`"from.${key}" without "to.${key}" in ${id}`);
     }
+    if (infinite) return loop(first, start, start + dur, yoyo);
     return start + dur * (repeat + 1);
+  };
+
+  /**
+   * `x` and `y` are a px part plus a percentage of the element's own size. A plain value sets both
+   * (the other to 0); a relative one changes only its unit. Returns `false` for invalid values.
+   */
+  const percent = (
+    name: string,
+    key: string,
+    values: unknown[],
+    from: unknown,
+    relative: Segment['relative'],
+    seg: (prop: Prop, to: number[], from?: number, css?: SeedInfo, relative?: Segment['relative']) => void,
+  ): boolean => {
+    const read = (v: unknown): { n: number; pct: boolean } => {
+      const m = typeof v === 'string' ? /^\s*(-?(?:\d+\.?\d*|\.\d+))(%|px)?\s*$/.exec(v) : null;
+      const n = typeof v === 'number' ? v : m && (m[2] || relative) ? Number(m[1]) : NaN;
+      return { n, pct: m?.[2] === '%' };
+    };
+    const to = values.map(read);
+    const start = from === undefined ? undefined : read(from);
+    if (!to.length || [...to, ...(start ? [start] : [])].some((v) => !Number.isFinite(v.n))) {
+      if (values.some((v) => typeof v === 'string') || typeof from === 'string') {
+        throw new Error(`Invalid value in ${key}: use a number (px) or a percentage such as '50%'`);
+      }
+      return false;
+    }
+    for (const pct of [false, true]) {
+      // flip and drag move in px and must leave a percentage as it is
+      if (pct && keepPercent) continue;
+      const touched = (v: { pct: boolean }, i: number) => !relative?.[i] || relative[i] === '*' || v.pct === pct;
+      if (!to.some(touched)) continue;
+      const list = to.map((v, i) => (touched(v, i) && v.pct === pct ? v.n : relative?.[i] === '*' ? v.n : 0));
+      const ops = relative?.map((op, i) => (op && !touched(to[i]!, i) ? '+' : op));
+      const begin = start === undefined ? undefined : start.pct === pct ? start.n : 0;
+      seg(pct ? `${name}%` : name, list, begin, undefined, ops);
+    }
+    return true;
   };
 
   if (cue.at !== undefined) throw new Error('"at" only applies to children of seq or par');
@@ -359,9 +482,12 @@ export function compile(cue: Cue, cat: Catalog): Plan {
   items.sort((a, b) => a.at - b.at);
 
   const busyUntil = new Map<string, number>();
+  const looping = new Map<string, Loop>();
   for (const it of items) {
     if (it.kind !== 'seg') continue;
-    if (it.at < (busyUntil.get(it.channel) ?? 0) - 1e-6) {
+    const held = looping.get(it.channel);
+    if (it.loop) looping.set(it.channel, it.loop);
+    if ((held && held !== it.loop) || it.at < (busyUntil.get(it.channel) ?? 0) - 1e-6) {
       throw new Error(`Cue conflict: two simultaneous steps on ${it.actor}.${it.prop.split('#')[0]}`);
     }
     busyUntil.set(it.channel, it.at + span(it));
@@ -380,20 +506,27 @@ export interface Host {
   stopFx(actor: string, id: string): void;
   readonly reducedMotion: boolean;
   wake(): void;
+  /** Hands a size back to the layout. */
+  release(actor: string, prop: Prop): void;
+  /** Renders what was written outside a frame. */
+  flush(): void;
 }
 
-const MOTION = new Set<string>(['x', 'y', 'rotate', 'scale', 'scaleX', 'scaleY']);
+const MOTION = new Set<string>([
+  ...['x', 'y', 'x%', 'y%', 'z', 'rotate', 'rotateX', 'rotateY', 'skewX', 'skewY', 'scale', 'scaleX', 'scaleY'],
+]);
 
 export class Playback extends Run {
   private time = 0;
-  private cursor = 0;
   private skipping = false;
   private dir = 1;
+  private rate = 1;
   paused = false;
   /** Driven by the viewport, not the clock: not `busy`, no loop. */
   held = false;
   private readonly tracks = new Map<string, Track[]>();
-  private readonly events: Event[];
+  /** `due` is the next time each command or effect runs. */
+  private readonly events: (Event & { due: number })[];
   private readonly watches: (Watch & { last?: number })[];
   private myFx: { actor: string; id: string }[] = [];
   /** Channels still owned by this playback. */
@@ -410,7 +543,7 @@ export class Playback extends Run {
     super(layer, onEnd);
     this.channels = new Set(plan.items.flatMap((i) => (i.kind === 'seg' ? [i.channel] : [])));
     this.hadChannels = this.channels.size > 0;
-    this.events = plan.items.filter((i): i is Event => i.kind !== 'seg' && i.kind !== 'update');
+    this.events = plan.items.flatMap((i) => (i.kind !== 'seg' && i.kind !== 'update' ? [{ ...i, due: i.at }] : []));
     this.watches = plan.items.flatMap((i) => (i.kind === 'update' ? [{ ...i }] : []));
   }
 
@@ -420,6 +553,32 @@ export class Playback extends Run {
   }
   get position(): number {
     return this.time;
+  }
+  /** Rate of this playback, on top of its layer. 1 is normal, 0 freezes it. */
+  get speed(): number {
+    return this.rate;
+  }
+  set speed(v: number) {
+    if (!Number.isFinite(v) || v < 0) throw new Error(`Invalid speed: ${v} (use reverse() to go back)`);
+    this.rate = v;
+    this.host.wake();
+  }
+  /** 0 to 1. With an infinite repeat it measures the first pass and then stays at 1. */
+  get progress(): number {
+    const end = this.firstPass();
+    return end ? Math.min(1, this.time / end) : Number(!!this.reason);
+  }
+  set progress(p: number) {
+    this.seek(p * this.firstPass());
+  }
+
+  private firstPass(): number {
+    if (Number.isFinite(this.plan.total)) return this.plan.total;
+    return Math.max(
+      ...this.plan.items.map((i) =>
+        i.loop ? i.loop.at + i.loop.length : i.at + (i.kind === 'seg' ? span(i) : 'dur' in i ? (i.dur ?? 0) : 0),
+      ),
+    );
   }
   /** Time (ms) of each label. */
   get labels(): Readonly<Record<string, number>> {
@@ -458,6 +617,10 @@ export class Playback extends Run {
   }
 
   update(dt: number): void {
+    this.advance(dt * this.rate);
+  }
+
+  private advance(dt: number): void {
     if (this.reason || this.paused) return;
     const t = Math.max(0, Math.min(this.time + dt * this.dir, this.plan.total));
     if (this.dir > 0) {
@@ -467,45 +630,74 @@ export class Playback extends Run {
     this.time = t;
     if (this.dir < 0) {
       if (t <= 0) this.end('reversed');
-    } else if (t >= this.plan.total && this.cursor >= this.events.length) {
+    } else if (t >= this.plan.total && !this.events.some((e) => e.due <= t)) {
+      for (const channel of this.channels) {
+        const list = this.tracks.get(channel)!;
+        const last = list[list.length - 1]!;
+        if (last.auto) this.host.release(last.actor, last.prop);
+      }
       this.end(this.skipping ? 'skipped' : 'completed');
     }
   }
 
-  /** Commands and effects fire once, forward only. */
+  /** Commands and effects fire forward only, once per pass. */
   private fire(t: number): boolean {
-    while (this.cursor < this.events.length && this.events[this.cursor]!.at <= t) {
-      const it = this.events[this.cursor++]!;
-      this.apply(it.at);
+    const offset = (e: Event) => (e.loop ? e.at - e.loop.at : 0);
+    for (;;) {
+      let it: (Event & { due: number }) | undefined;
+      // on a tie, the end of one pass comes before the start of the next
+      for (const e of this.events) {
+        if (e.due <= t && (!it || e.due < it.due || (e.due === it.due && offset(e) > offset(it)))) it = e;
+      }
+      if (!it) return true;
+      const now = it.due;
+      // passes missed by a long jump are not replayed
+      it.due = it.loop ? now + it.loop.length * Math.max(1, Math.floor((t - now) / it.loop.length)) : Infinity;
+      this.apply(now);
       if (it.kind === 'call') {
         if (!this.skipping || it.onSkip === 'run') this.host.call(it.name, it.arg, this.skipping);
       } else if (it.kind === 'stopFx') {
         this.host.stopFx(it.actor, it.id);
       } else if (!(this.skipping && it.dur !== undefined)) {
-        this.host.startFx(it.actor, it.id, it.name, it.params, it.dur);
-        if (it.dur !== undefined) this.myFx.push({ actor: it.actor, id: it.id });
+        const { actor, id } = it;
+        this.host.startFx(actor, id, it.name, it.params, it.dur);
+        if (it.dur !== undefined && !this.myFx.some((f) => f.actor === actor && f.id === id)) {
+          this.myFx.push({ actor, id });
+        }
       }
       if (this.reason) return false;
+      if (this.skipping && it.loop) it.due = Infinity;
     }
-    return true;
   }
 
   private apply(now: number): void {
+    const local = (loop?: Loop) => (this.skipping && loop ? Math.min(now, loop.at + loop.length) : fold(now, loop));
     for (const channel of this.channels) {
       const list = this.tracks.get(channel)!;
       let s = list[0]!;
-      for (const next of list) if (next.at <= now) s = next;
-      let ms = now - s.at;
+      let wrapped = false;
+      for (const next of list) {
+        // between passes the value rests where the last step of the loop left it
+        if (next.loop && local(next.loop) < now) {
+          if (next.at <= local(next.loop) || !wrapped) s = next;
+          wrapped = true;
+        } else if (next.at <= now) s = next;
+      }
+      const t = local(s.loop);
+      let ms = t - s.at;
+      if (wrapped && ms < 0) ms = span(s);
       const rewound = this.dir < 0 && now <= 0;
       if (this.host.reducedMotion && MOTION.has(s.prop) && !rewound && (ms >= 0 || s.from !== undefined)) ms = span(s);
       const before = ms < 0 || (ms === 0 && s.dur > 0);
       const v = ms < 0 ? s.path[0]! : sample(s, before ? 0 : ms);
       const moving = !before && ms < span(s);
-      this.host.write(s.actor, s.prop, v, moving ? (sample(s, ms + 1) - v) * 1000 * this.dir : 0);
+      const velocity = moving ? (sample(s, ms + 1) - v) * 1000 * this.dir * this.rate : 0;
+      this.host.write(s.actor, s.prop, v, velocity);
     }
     for (const w of this.watches) {
-      if (w.last === undefined && (now < w.at || (now === w.at && w.dur > 0))) continue;
-      const raw = w.dur ? Math.max(0, Math.min(1, (now - w.at) / w.dur)) : Number(now >= w.at);
+      const t = local(w.loop);
+      if (w.last === undefined && (t < w.at || (t === w.at && w.dur > 0))) continue;
+      const raw = w.dur ? Math.max(0, Math.min(1, (t - w.at) / w.dur)) : Number(t >= w.at);
       const progress = w.mirror ? 1 - raw : raw;
       if (progress === w.last) continue;
       w.last = progress;
@@ -528,15 +720,36 @@ export class Playback extends Run {
   }
   /** @internal Lets calls and effects run again, after going back to the start. */
   rewind(): void {
-    this.cursor = 0;
+    for (const e of this.events) e.due = e.at;
+    for (const w of this.watches) delete w.last;
+  }
+
+  /** Brings a finished playback back, if it still owns something to play. */
+  private reopen(): boolean {
+    const done = this.reason === 'completed' || this.reason === 'skipped' || this.reason === 'reversed';
+    if (!done || (this.hadChannels && !this.channels.size) || !this.onRevive()) return false;
+    this.revive();
+    this.skipping = false;
+    return true;
+  }
+
+  /** Plays again from the start, commands included. Does nothing if cancelled or interrupted. */
+  restart(): void {
+    if (this.reason && !this.reopen()) return;
+    for (const f of this.myFx) this.host.stopFx(f.actor, f.id);
+    this.rewind();
+    this.time = 0;
+    this.dir = 1;
+    this.skipping = false;
+    this.paused = this.held = false;
+    this.advance(0);
+    this.host.flush();
+    this.host.wake();
   }
   /** Flips direction, even after finishing. Commands and effects aren't undone. */
   reverse(): void {
     if (this.reason) {
-      const done = this.reason === 'completed' || this.reason === 'skipped' || this.reason === 'reversed';
-      if (!done || !this.channels.size || !this.onRevive()) return;
-      this.revive();
-      this.skipping = false;
+      if (!this.channels.size || !this.reopen()) return;
     }
     this.dir = -this.dir;
     this.resume();
@@ -548,15 +761,23 @@ export class Playback extends Run {
     else this.reverse();
   }
 
-  /** Scrubs to a time or label. Seeking back doesn't undo commands. */
+  /** Scrubs to a time or label. Seeking back doesn't undo commands. A finished playback comes back paused. */
   seek(to: number | string): void {
     const ms = typeof to === 'string' ? this.plan.labels[to] : to;
     if (ms === undefined) throw new Error(`Unknown label: "${to}"`);
-    if (this.reason || !Number.isFinite(ms)) return;
+    if (!Number.isFinite(ms)) return;
+    const reopened = !!this.reason;
+    if (reopened) {
+      if (!this.reopen()) return;
+      this.dir = 1;
+      this.hold();
+    }
     const t = Math.max(0, Math.min(ms, this.plan.total));
     if (t > this.time && !this.fire(t)) return;
     this.apply(t);
     this.time = t;
+    this.host.flush();
+    if (reopened && t >= this.plan.total) this.end('completed');
   }
 
   /** Jumps to the end state through the same path as normal playback. */
@@ -571,7 +792,12 @@ export class Playback extends Run {
       this.end('skipped');
       return;
     }
-    this.update(this.plan.total);
+    // an infinite repeat skips to the end of a pass
+    const end = Number.isFinite(this.plan.total) ? this.plan.total : Math.max(this.firstPass(), this.time);
+    if (!this.fire(end)) return;
+    this.apply(end);
+    this.time = end;
+    this.end('skipped');
   }
 
   override cancel(): void {
@@ -587,7 +813,7 @@ export class Playback extends Run {
 
   lose(channel: string): void {
     if (!this.channels.delete(channel)) return;
-    const pendingWork = this.cursor < this.events.length;
+    const pendingWork = this.events.some((e) => !e.loop && e.due < Infinity);
     if (this.hadChannels && this.channels.size === 0 && !pendingWork) this.end('interrupted');
   }
 
@@ -601,7 +827,7 @@ export class Playback extends Run {
       const last = list[list.length - 1]!;
       put(last.actor, last.prop, this.dir < 0 ? list[0]!.path[0]! : final(last), last.unit);
     }
-    for (const it of this.events.slice(this.cursor)) if (it.kind !== 'call') fx(it);
+    for (const it of this.events) if (it.due < Infinity && it.kind !== 'call') fx(it);
   }
 }
 

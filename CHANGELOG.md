@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.13.0 - 2026-12-27
+
+### Added
+
+- Infinite `repeat` (`Infinity` or `-1`) for animations and groups.
+- `speed`, `progress` and `restart()` on a playback.
+- Lists of targets in `actor`.
+- Functions for values and `delay`, called for each target.
+- Percentages in `x` and `y`.
+- `z`, `rotateX`, `rotateY`, `skewX` and `skewY`.
+- Elastic and bounce easings, `{ steps }` and functions in `ease`.
+- `times` and `eases` for keyframes.
+- `from` and `columns` options in `stagger()`.
+- `duration` and `bounce` for springs.
+- `quickTo()`, `context()` and `media()`.
+- `inertia` in `drag()`.
+- `height: 'auto'` and `width: 'auto'`.
+- `motionPath()` in `noctide/path`.
+- `morph()` in `noctide/morph`.
+- `start`, `end`, `smooth` and `snap` in `onScroll()`.
+
+### Changed
+
+- `seek()` also works on a finished playback.
+- `onScroll()` rejects a cue that repeats forever.
+
+### Fixed
+
+- A `translate` in percentages from CSS is kept.
+- `seek()` on a held playback now renders right away.
+
 ## 0.12.0 - 2026-12-27
 
 ### Added
@@ -67,3 +98,4 @@
 ## 0.8.0 - 2026-12-22
 
 - First version published to npm.
+
