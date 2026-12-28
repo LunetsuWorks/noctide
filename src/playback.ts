@@ -1,10 +1,10 @@
 import { resolveEase } from './ease.js';
 import { spring, type SpringConfig } from './spring.js';
 import { Run } from './run.js';
-import type { Cue, Layer, Prop, Props, FxParams, Target } from './types.js';
+import type { Cue, Layer, Prop, Props, FxParams, Target, Targets } from './types.js';
 import { checkProp, isLength, isOffset, knownUnit, parseValue, toKebab, type Parsed } from './css.js';
 import { DEFAULTS } from './types.js';
-import { listTargets, valuesFor } from './values.js';
+import { valuesFor } from './values.js';
 import { sameShape, template, toShape, type Shape } from './shape.js';
 
 export interface Segment {
@@ -105,6 +105,8 @@ export interface Plan {
 
 export interface Catalog {
   resolve(target: Target): string;
+  /** Turns selectors into their elements. */
+  expand(targets: Targets): Target[];
   hasFx(name: string): boolean;
   hasCommand(name: string): boolean;
   /** Builds a scene registered with defineCue(). */
@@ -217,7 +219,7 @@ export function compile(cue: Cue, cat: Catalog, pxOnly = false): Plan {
   const walk = (c: Cue, at: number): number => {
     let start = at;
     if ('to' in c) {
-      const count = typeof c.actor === 'string' ? 1 : listTargets(c.actor).length;
+      const count = cat.expand(c.actor).length;
       const delays = Array.from({ length: count }, (_, i) =>
         time((valuesFor(c, i, count).delay as number | undefined) ?? 0, 'delay'),
       );
@@ -251,13 +253,13 @@ export function compile(cue: Cue, cat: Catalog, pxOnly = false): Plan {
       return at;
     }
     if ('stopFx' in c) {
-      for (const t of listTargets(c.actor)) items.push({ kind: 'stopFx', at, actor: cat.resolve(t), id: c.stopFx });
+      for (const t of cat.expand(c.actor)) items.push({ kind: 'stopFx', at, actor: cat.resolve(t), id: c.stopFx });
       return at;
     }
     if ('fx' in c) {
       if (!cat.hasFx(c.fx)) throw new Error(`Unknown effect: "${c.fx}"`);
       const dur = c.duration === undefined ? undefined : time(c.duration, 'duration');
-      for (const t of listTargets(c.actor)) {
+      for (const t of cat.expand(c.actor)) {
         items.push({
           kind: 'fx',
           at,
@@ -270,7 +272,7 @@ export function compile(cue: Cue, cat: Catalog, pxOnly = false): Plan {
       }
       return at + (dur ?? 0);
     }
-    const targets = listTargets(c.actor);
+    const targets = cat.expand(c.actor);
     let end = at;
     targets.forEach((target, i) => {
       end = Math.max(end, animate(valuesFor(c, i, targets.length), target, at));

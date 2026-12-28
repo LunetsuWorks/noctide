@@ -55,7 +55,7 @@ noctide.play({
 
 Each animation accepts `from`, `duration`, `delay`, `ease`, `repeat`, `yoyo` and `spring`. Use `at` and `label` to position a step inside a group (`at: 'intro+200'`, `at: '<'`, `at: '>-100'`).
 
-`actor` can also be a list, such as `[a, b, c]` or a `NodeList`. A value or `delay` can be a function of each target's position:
+`actor` can also be a list, such as `[a, b, c]` or a `NodeList`. It can be a CSS selector that starts with `.`, `#` or `[`, such as `'.card'`; other strings are names registered with `actor()`. A value or `delay` can be a function of each target's position:
 
 ```ts
 noctide.play({ actor: dots, to: { y: (i) => i * 20 }, delay: (i) => i * 50 });
@@ -146,6 +146,12 @@ noctide.play({ actor: circle, to: { 'attr:r': 40 } });
 ```
 
 Call `removeActor(camera)` when you discard an object.
+
+To draw an SVG line, give the `<path>` the attribute `pathLength="1"` and the style `stroke-dasharray: 1`:
+
+```ts
+noctide.play({ actor: '#line', from: { strokeDashoffset: 1 }, to: { strokeDashoffset: 0 }, duration: 1500 });
+```
 
 ## Groups and callbacks
 
@@ -465,6 +471,18 @@ const stop = sortable(noctide, list, { onSort: ({ from, to }) => save(from, to) 
 ```
 
 It works within one list, without scrolling it or keyboard controls. Call it again after adding items.
+
+### Pin
+
+Holds an element on screen while the page scrolls, for when `position: sticky` can't, such as inside a parent with `overflow: hidden`.
+
+```ts
+import { pin } from 'noctide/pin';
+
+const unpin = pin(panel, { top: 0, distance: 600, onProgress: (p) => (bar.style.scale = `${p} 1`) });
+```
+
+It wraps the element to keep its place, so selectors such as `.parent > .panel` stop matching. No ancestor may have `transform` or `filter`.
 
 ### Path
 

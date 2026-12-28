@@ -1,5 +1,5 @@
 import type { Cue, Target, To } from './types.js';
-import { valuesFor } from './values.js';
+import { isSelector, select, valuesFor } from './values.js';
 
 type Animation = Omit<Extract<Cue, { to: To }>, 'actor'>;
 
@@ -45,7 +45,7 @@ export function stagger(
   animation: Animation,
   each: number | ((index: number) => number) | StaggerOptions = 80,
 ): Cue {
-  const list = Array.from(targets);
+  const list: Target[] = Array.from((isSelector(targets) && select(targets)) || targets);
   const delays =
     typeof each === 'object'
       ? spread(list.length, each)

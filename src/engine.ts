@@ -1,3 +1,4 @@
+import { isSelector, listTargets, select } from './values.js';
 import { colorString, convertUnit, cssName, isOffset, readColorCss, readCss, readLenCss, toKebab } from './css.js';
 import { mirror, mirrorScroll } from './native.js';
 import { attachHover, attachPinch, attachPress } from './gesture.js';
@@ -22,6 +23,7 @@ import {
   type Snapshot,
   type StyleTarget,
   type Target,
+  Targets,
 } from './types.js';
 
 interface FxState {
@@ -325,6 +327,10 @@ export class Noctide {
   }
 
   removeActor(target: Target): void {
+    if (isSelector(target) && !this.actors.has(target)) {
+      for (const el of select(target) ?? []) this.removeActor(el);
+      return;
+    }
     const id = typeof target === 'string' ? target : this.ids.get(target);
     if (id === undefined) return;
     this.mirrors.get(id)?.();
@@ -383,13 +389,25 @@ export class Noctide {
 
   private resolve(target: Target, pending: Map<object, string>): string {
     if (typeof target === 'string') {
-      if (!this.actors.has(target)) throw new Error(`Unregistered actor: "${target}"`);
-      return target;
+      if (this.actors.has(target)) return target;
+      const found = isSelector(target) ? select(target) : undefined;
+      if (!found) throw new Error(`Unregistered actor: "${target}"`);
+      if (!found[0]) throw new Error(`Nothing matches: "${target}"`);
+      return this.resolve(found[0], pending);
     }
     if (!target || typeof target !== 'object') throw new Error('Invalid element (did querySelector find anything?)');
     let id = this.ids.get(target) ?? pending.get(target);
     if (id === undefined) pending.set(target, (id = `@el${++this.nextId}`));
     return id;
+  }
+
+  private expand(targets: Targets): Target[] {
+    return listTargets(targets).flatMap((t) => {
+      if (!isSelector(t) || this.actors.has(t)) return [t];
+      const found = select(t);
+      if (found && !found.length) throw new Error(`Nothing matches: "${t}"`);
+      return found ?? [t];
+    });
   }
 
   /** Releases idle unnamed elements that left the DOM. */
@@ -1274,6 +1292,7 @@ export class Noctide {
       cue,
       {
         resolve: (t) => this.resolve(t, pending),
+        expand: (t) => this.expand(t),
         hasFx: (n) => this.fxLib.has(n),
         hasCommand: (n) => this.commands.has(n),
         cue: (name, params) => {

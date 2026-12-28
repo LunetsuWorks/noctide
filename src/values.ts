@@ -1,5 +1,13 @@
 import type { Cue, Target, Targets } from './types.js';
 
+/** A CSS selector starts with `.`, `#` or `[`, so it is never mistaken for a mistyped name. */
+export const isSelector = (t: unknown): t is string => typeof t === 'string' && /^[.#[]/.test(t);
+
+/** Every element matching the selector. Undefined where there is no document. */
+export function select(selector: string): Element[] | undefined {
+  return typeof document === 'undefined' ? undefined : Array.from(document.querySelectorAll(selector));
+}
+
 export function listTargets(t: Targets): Target[] {
   // a name is iterable too, and a missing element must still reach the engine's error
   if (typeof t === 'string' || !t || 'style' in t || !(Symbol.iterator in t)) return [t as Target];

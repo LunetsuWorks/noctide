@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- CSS selectors in `actor` and `stagger()`: strings that start with `.`, `#` or `[`.
+- `noctide/pin`, to hold an element on screen while the page scrolls.
+
 ## 0.15.0 - 2026-12-28
 
 ### Added
