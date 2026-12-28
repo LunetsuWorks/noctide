@@ -1,6 +1,6 @@
 {
   "name": "noctide",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "description": "A TypeScript animation library for the web, with no runtime dependencies.",
   "type": "module",
   "license": "MIT",
