@@ -97,7 +97,7 @@ noctide.defineCue('pop', ({ actor }: { actor: string }) => ({
   actor, from: { scale: 0.8, opacity: 0 }, to: { scale: 1, opacity: 1 }, duration: 250,
 }));
 
-noctide.actor('card', document.querySelector('.card')!);
+noctide.actor('card', document.querySelector<HTMLElement>('.card')!);
 noctide.play({ seq: [{ cue: 'pop', with: { actor: 'card' } }, { wait: 500 }] });
 ```
 
@@ -379,7 +379,7 @@ On your own loop, pausing a Noctide run does not pause it. Call `step` inside `n
 ```ts
 import { motionPath } from 'noctide/path';
 
-noctide.play(motionPath(plane, document.querySelector('#route')!, { duration: 2000, rotate: true }));
+noctide.play(motionPath(plane, document.querySelector<SVGPathElement>('#route')!, { duration: 2000, rotate: true }));
 ```
 
 `x` and `y` are measured from the start of the path, so place the element there. Use `absolute: true` to use the path's coordinates.
