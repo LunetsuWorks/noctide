@@ -7,3 +7,4 @@ export type { SpringConfig } from './spring.js';
 export type { Playback } from './playback.js';
 export type { DragOptions, DragState } from './drag.js';
 export { EASES, type Ease } from './ease.js';
+export type { GestureOptions, HoverStart, PressStart, PinchOptions, PinchState } from './gesture.js';

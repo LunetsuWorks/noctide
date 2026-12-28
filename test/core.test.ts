@@ -163,4 +163,14 @@ const fake = () => {
   ok(!log.length && frames.length === 7, 'other properties stay in the engine');
 }
 
+// removeActor stops additive animations too
+{
+  const m = new Noctide({ autoStart: false });
+  m.actor('a');
+  const run = m.play({ actor: 'a', to: { x: 10 }, add: true, duration: 100, repeat: Infinity });
+  m.update(50);
+  m.removeActor('a');
+  ok(run.reason === 'interrupted', 'an infinite additive animation ends with its actor');
+}
+
 console.log(`core: ${passed} checks passed`);

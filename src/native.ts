@@ -19,3 +19,10 @@ export function mirror(el: Element, frames: Record<string, string | number>[], d
     cancel: () => animation.cancel(),
   };
 }
+
+/** One browser animation that follows a scroll position by itself. */
+export function mirrorScroll(el: Element, frames: Record<string, string | number>[], timeline: object, range: string) {
+  const options = { fill: 'both', timeline, rangeStart: `${range} 0%`, rangeEnd: `${range} 100%` };
+  const animation = el.animate(frames as Keyframe[], options as KeyframeAnimationOptions);
+  return () => animation.cancel();
+}

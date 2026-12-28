@@ -1,5 +1,8 @@
 import { colorString, convertUnit, cssName, isOffset, readColorCss, readCss, readLenCss, toKebab } from './css.js';
-import { mirror } from './native.js';
+import { mirror, mirrorScroll } from './native.js';
+import { attachHover, attachPinch, attachPress } from './gesture.js';
+import type { GestureOptions, HoverStart, PinchOptions, PressStart } from './gesture.js';
+import { counter, measureWarp, type Counter, type Warp } from './warp.js';
 import { attachDrag, type DragOptions } from './drag.js';
 import type { Ease } from './ease.js';
 import type { SpringConfig } from './spring.js';
@@ -64,6 +67,10 @@ interface Bound {
   shapes?: Record<string, string>;
 }
 interface Actor {
+  /** Set on an element that `flip` stretches. */
+  warp?: Warp;
+  /** Set on a child of one, to undo the stretching. */
+  counter?: Counter;
   el: StyleTarget | null;
   state: Props;
   initial: Props;
@@ -123,6 +130,11 @@ export interface ScrollOptions {
   smooth?: number;
   /** Progress values to settle on when scrolling stops, such as [0, 0.5, 1]. */
   snap?: number[];
+  /**
+   * The browser also drives the motion from the scroll (ViewTimeline), where it can. Same properties as `play` with
+   * `native`. Ignored with `start`, `end`, `smooth` or `root`, and in browsers without it.
+   */
+  native?: boolean;
   layer?: Layer;
   signal?: AbortSignal;
 }
@@ -157,6 +169,8 @@ export interface FlipOptions {
   spring?: boolean | SpringConfig;
   /** Also animate size changes by scaling. Default true. */
   scale?: boolean;
+  /** While scaling, keep the children and rounded corners from stretching. Default true. */
+  correct?: boolean;
   /**
    * Animate elements that are new to `targets`, which must be a live collection such as `list.children`.
    * `true` means `{ opacity: 0, scale: 0.9 }`, or give your own hidden state.
@@ -175,6 +189,8 @@ export interface FlipOptions {
 /** How an element looks before entering or after leaving. */
 export type HiddenState = Partial<Record<NativeProp, number>>;
 type Box = Record<'x' | 'y' | 'scaleX' | 'scaleY', number>;
+/** Elements, or a function that returns them, read again after the change. */
+export type FlipTargets = Element | Iterable<Element> | (() => Element | Iterable<Element>);
 export type Command = (arg: unknown, ctx: { skipping: boolean }) => void;
 
 /** The computed value as text, for elements in a page. */
@@ -236,6 +252,7 @@ export class Noctide {
   private readonly cues = new Map<string, (params: any) => Cue>();
   private readonly fxLib = new Map<string, Fx>();
   private readonly runs = new Set<Run>();
+  private readonly gestures = new Set<() => void>();
   private readonly owners = new Map<string, { lose(channel: string): void }>();
   private scope: Scope | undefined;
   private readonly scopes = new Set<() => void>();
@@ -326,6 +343,11 @@ export class Noctide {
         this.owners.delete(channel);
         p.lose(channel);
       }
+    }
+    // additive channels have no owner, so look for them in the running animations
+    for (const run of [...this.runs]) {
+      if (!(run instanceof Playback)) continue;
+      for (const c of [...run.channels]) if (c.startsWith(`${id}|`) && c.includes('|+')) run.lose(c);
     }
   }
 
@@ -893,6 +915,8 @@ export class Noctide {
     void run.finished.then(detach);
     this.scope?.stops.push(detach);
     sync();
+    const plain = !start && !smooth && !root;
+    if (opts.native && plain && !this.reducedMotion && !run.reason) this.scrollMirror(run, el, x ? 'x' : 'y', range);
     return run;
   }
 
@@ -901,14 +925,20 @@ export class Noctide {
    * then moves each element from its old box to the new one.
    * With `enter` and `leave`, added and removed elements are animated too.
    */
-  flip(targets: Element | Iterable<Element>, mutate: () => void, opts: FlipOptions = {}): Playback {
-    const read = () => ('style' in targets ? [targets as Element] : Array.from(targets as Iterable<Element>));
-    const { duration = 300, ease, spring, scale = true } = opts;
+  flip(targets: FlipTargets, mutate: () => PromiseLike<unknown>, opts?: FlipOptions): Promise<Playback>;
+  flip(targets: FlipTargets, mutate: () => void, opts?: FlipOptions): Playback;
+  flip(targets: FlipTargets, mutate: () => unknown, opts: FlipOptions = {}): Playback | Promise<Playback> {
+    const read = () => {
+      const now = typeof targets === 'function' ? targets() : targets;
+      return 'style' in now ? [now as Element] : Array.from(now as Iterable<Element>);
+    };
+    const { duration = 300, ease, spring, scale = true, correct = true } = opts;
     const enter = hiddenState(opts.enter);
     const leave = hiddenState(opts.leave);
     const timing = { duration, ...(ease !== undefined && { ease }), ...(spring && { spring }) };
     if (this.leaving.size) this.finishLeaving(read());
     const list = read();
+    for (const el of list) this.unwarp(el);
     const before = list.map((el) => {
       const target = el as unknown as StyleTarget;
       const now: Box = {
@@ -922,112 +952,164 @@ export class Noctide {
       return { el, target, now, rect, width, height, parent: el.parentNode };
     });
     const keys = opts.key ? new Map(before.map((item) => [item.el, opts.key!(item.el)])) : undefined;
-    mutate();
-
-    // Elements that take the place of another one with the same key.
-    const pairs = new Map<Element, (typeof before)[number]>();
-    const replaced = new Set<Element>();
-    if (keys) {
-      const shows = (r: DOMRect) => !!(r.width && r.height);
-      const gone = before.filter(
-        (i) => shows(i.rect) && (i.el.isConnected === false || !shows(i.el.getBoundingClientRect())),
-      );
-      for (const el of read()) {
-        const own = before.find((i) => i.el === el);
-        if ((own && shows(own.rect)) || el.isConnected === false) continue;
-        const key = opts.key!(el);
-        const from = key == null ? undefined : gone.find((i) => keys.get(i.el) === key && !replaced.has(i.el));
-        if (!from) continue;
-        pairs.set(el, from);
-        replaced.add(from.el);
+    const change = mutate() as PromiseLike<unknown> | undefined;
+    const animate = (): Playback => {
+      // Elements that take the place of another one with the same key.
+      const pairs = new Map<Element, (typeof before)[number]>();
+      const replaced = new Set<Element>();
+      if (keys) {
+        const shows = (r: DOMRect) => !!(r.width && r.height);
+        const gone = before.filter(
+          (i) => shows(i.rect) && (i.el.isConnected === false || !shows(i.el.getBoundingClientRect())),
+        );
+        for (const el of read()) {
+          const own = before.find((i) => i.el === el);
+          if ((own && shows(own.rect)) || el.isConnected === false) continue;
+          const key = opts.key!(el);
+          const from = key == null ? undefined : gone.find((i) => keys.get(i.el) === key && !replaced.has(i.el));
+          if (!from) continue;
+          pairs.set(el, from);
+          replaced.add(from.el);
+        }
       }
-    }
 
-    // The values an element returns to, even if it is halfway through entering.
-    const resting = (el: Element, state: HiddenState): Props => {
-      const prev = this.fades.get(el);
-      const pending = prev && (prev.run.reason === null || prev.run.reason === 'cancelled');
-      const target = el as unknown as StyleTarget;
-      return Object.fromEntries(
-        Object.keys(state).map((p) => [p, (pending ? prev.rest[p] : undefined) ?? this.get(target, p)]),
-      );
-    };
-    const moved: { el: Element; rest: Box }[] = [];
-    const removed: ((typeof before)[number] & { parent: ParentNode; rest: Props })[] = [];
-    const entered: { el: Element; rest: Props }[] = [];
-    const par: Cue[] = [];
-    const late = [...pairs.keys()].filter((el) => !before.some((i) => i.el === el));
-    const all = [
-      ...before,
-      ...late.map((el) => {
+      // The values an element returns to, even if it is halfway through entering.
+      const resting = (el: Element, state: HiddenState): Props => {
+        const prev = this.fades.get(el);
+        const pending = prev && (prev.run.reason === null || prev.run.reason === 'cancelled');
         const target = el as unknown as StyleTarget;
-        const now: Box = {
-          x: this.get(target, 'x'),
-          y: this.get(target, 'y'),
-          scaleX: this.get(target, 'scaleX'),
-          scaleY: this.get(target, 'scaleY'),
-        };
-        return { ...pairs.get(el)!, el, target, now, parent: el.parentNode };
-      }),
-    ];
-    for (const item of all) {
-      if (replaced.has(item.el)) continue;
-      const { el, target, now, parent } = item;
-      const a = pairs.get(el)?.rect ?? item.rect;
-      const prev = this.flips.get(el);
-      const pending = prev && (prev.run.reason === null || prev.run.reason === 'cancelled');
-      const rest = pending ? prev.rest : now;
-      if (leave && el.isConnected === false && parent && parent.isConnected !== false && a.width && a.height) {
-        removed.push({ ...item, parent, rest: { ...rest, ...resting(el, leave) } });
-        continue;
-      }
-      const b = el.getBoundingClientRect();
-      if (!a.width || !a.height || !b.width || !b.height) continue;
-      const dx = a.left + a.width / 2 - (b.left + b.width / 2);
-      const dy = a.top + a.height / 2 - (b.top + b.height / 2);
-      const sx = scale ? a.width / b.width : 1;
-      const sy = scale ? a.height / b.height : 1;
-      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5 && Math.abs(sx - 1) < 0.001 && Math.abs(sy - 1) < 0.001) continue;
+        return Object.fromEntries(
+          Object.keys(state).map((p) => [p, (pending ? prev.rest[p] : undefined) ?? this.get(target, p)]),
+        );
+      };
+      const moved: { el: Element; rest: Box }[] = [];
+      const removed: ((typeof before)[number] & { parent: ParentNode; rest: Props })[] = [];
+      const entered: { el: Element; rest: Props }[] = [];
+      const par: Cue[] = [];
+      const warps: { el: Element; warp: Warp }[] = [];
+      const late = [...pairs.keys()].filter((el) => !before.some((i) => i.el === el));
+      const all = [
+        ...before,
+        ...late.map((el) => {
+          const target = el as unknown as StyleTarget;
+          const now: Box = {
+            x: this.get(target, 'x'),
+            y: this.get(target, 'y'),
+            scaleX: this.get(target, 'scaleX'),
+            scaleY: this.get(target, 'scaleY'),
+          };
+          return { ...pairs.get(el)!, el, target, now, parent: el.parentNode };
+        }),
+      ];
+      for (const item of all) {
+        if (replaced.has(item.el)) continue;
+        const { el, target, now, parent } = item;
+        const a = pairs.get(el)?.rect ?? item.rect;
+        const prev = this.flips.get(el);
+        const pending = prev && (prev.run.reason === null || prev.run.reason === 'cancelled');
+        const rest = pending ? prev.rest : now;
+        if (leave && el.isConnected === false && parent && parent.isConnected !== false && a.width && a.height) {
+          removed.push({ ...item, parent, rest: { ...rest, ...resting(el, leave) } });
+          continue;
+        }
+        const b = el.getBoundingClientRect();
+        if (!a.width || !a.height || !b.width || !b.height) continue;
+        const dx = a.left + a.width / 2 - (b.left + b.width / 2);
+        const dy = a.top + a.height / 2 - (b.top + b.height / 2);
+        const sx = scale ? a.width / b.width : 1;
+        const sy = scale ? a.height / b.height : 1;
+        if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5 && Math.abs(sx - 1) < 0.001 && Math.abs(sy - 1) < 0.001) continue;
 
-      const from: Props = { x: now.x + dx, y: now.y + dy };
-      const to: Props = { x: rest.x, y: rest.y };
-      for (const [prop, ratio] of [
-        ['scaleX', sx],
-        ['scaleY', sy],
-      ] as const) {
-        const start = now[prop] * ratio;
-        if (Math.abs(start - rest[prop]) < 0.001) continue;
-        from[prop] = start;
-        to[prop] = rest[prop];
+        const from: Props = { x: now.x + dx, y: now.y + dy };
+        const to: Props = { x: rest.x, y: rest.y };
+        for (const [prop, ratio] of [
+          ['scaleX', sx],
+          ['scaleY', sy],
+        ] as const) {
+          const start = now[prop] * ratio;
+          if (Math.abs(start - rest[prop]) < 0.001) continue;
+          from[prop] = start;
+          to[prop] = rest[prop];
+        }
+        moved.push({ el, rest });
+        if (correct && (from.scaleX !== undefined || from.scaleY !== undefined)) {
+          // measured before anything moves, in the new layout
+          warps.push({
+            el,
+            warp: measureWarp(el, b, { x: now.scaleX, y: now.scaleY }, { x: rest.scaleX, y: rest.scaleY }),
+          });
+        }
+        par.push({ actor: target, from, to, ...timing });
       }
-      moved.push({ el, rest });
-      par.push({ actor: target, from, to, ...timing });
+
+      if (enter) {
+        const old = new Set(list);
+        for (const el of read()) {
+          if (old.has(el) || pairs.has(el) || el.isConnected === false) continue;
+          const box = el.getBoundingClientRect();
+          if (!box.width || !box.height) continue;
+          const rest = resting(el, enter);
+          entered.push({ el, rest });
+          par.push({ actor: el as unknown as StyleTarget, from: { ...enter }, to: { ...rest }, ...timing });
+        }
+      }
+
+      // Only after every new box is measured, so these elements can't affect them.
+      const exits = removed.map(({ el, target, now, rect, width, height, parent, rest }) => {
+        // The current position is repeated to hold it, in case the element was still moving.
+        par.push({ actor: target, to: { ...now, ...leave }, ...timing });
+        return { el, done: this.keep(el as HTMLElement, parent, rect, width, height, rest) };
+      });
+
+      // children that are flipped themselves keep their own motion
+      const flipped = new Set<unknown>(moved.map((m) => m.el));
+      for (const { el, warp } of warps) {
+        warp.kids = warp.kids.filter((k) => !flipped.has(k.el));
+        const a = this.actors.get(this.hold(el as unknown as StyleTarget))!;
+        a.warp = warp;
+        for (const kid of warp.kids) this.hold(kid.el);
+      }
+      const run = this.start({ par }, opts, true);
+      for (const { el } of warps) {
+        const a = this.actors.get(this.ids.get(el)!);
+        if (a) this.render(a);
+        // a cancelled flip stays half way, so its correction stays too
+        void run.finished.then(
+          (reason) => reason !== 'cancelled' && this.flips.get(el)?.run === run && this.unwarp(el),
+        );
+      }
+      for (const { el, rest } of moved) this.flips.set(el, { rest, run });
+      for (const { el, rest } of entered) this.fades.set(el, { rest, run });
+      for (const { done } of exits) void run.finished.then(done);
+      return run;
+    };
+    return typeof change?.then === 'function' ? Promise.resolve(change).then(animate) : animate();
+  }
+
+  private unwarp(el: Element): void {
+    const id = this.ids.get(el);
+    const a = id === undefined ? undefined : this.actors.get(id);
+    if (!a?.warp) return;
+    this.stretch(a, 1, 1);
+    a.warp = undefined;
+  }
+
+  /** Applies the correction of a warp for an element scaled `sx` by `sy` times its resting scale. */
+  private stretch(a: Actor, sx: number, sy: number): void {
+    const { kids, radius } = a.warp!;
+    const still = Math.abs(sx - 1) < 0.0005 && Math.abs(sy - 1) < 0.0005;
+    for (const kid of kids) {
+      const k = this.actors.get(this.ids.get(kid.el)!);
+      if (!k) continue;
+      k.counter = still || !sx || !sy ? undefined : counter(kid, sx, sy);
+      this.render(k);
     }
-
-    if (enter) {
-      const old = new Set(list);
-      for (const el of read()) {
-        if (old.has(el) || pairs.has(el) || el.isConnected === false) continue;
-        const box = el.getBoundingClientRect();
-        if (!box.width || !box.height) continue;
-        const rest = resting(el, enter);
-        entered.push({ el, rest });
-        par.push({ actor: el as unknown as StyleTarget, from: { ...enter }, to: { ...rest }, ...timing });
-      }
+    const style = a.el!.style as { setProperty(n: string, v: string): void; removeProperty(n: string): void };
+    for (const { name, px, inline } of radius ?? []) {
+      if (!still && sx && sy) style.setProperty(name, `${px / Math.abs(sx)}px ${px / Math.abs(sy)}px`);
+      else if (inline) style.setProperty(name, inline);
+      else style.removeProperty(name);
     }
-
-    // Only after every new box is measured, so these elements can't affect them.
-    const exits = removed.map(({ el, target, now, rect, width, height, parent, rest }) => {
-      // The current position is repeated to hold it, in case the element was still moving.
-      par.push({ actor: target, to: { ...now, ...leave }, ...timing });
-      return { el, done: this.keep(el as HTMLElement, parent, rect, width, height, rest) };
-    });
-
-    const run = this.start({ par }, opts, true);
-    for (const { el, rest } of moved) this.flips.set(el, { rest, run });
-    for (const { el, rest } of entered) this.fades.set(el, { rest, run });
-    for (const { done } of exits) void run.finished.then(done);
-    return run;
   }
 
   /** Shows a removed element until `done` is called, then restores its values. */
@@ -1092,6 +1174,75 @@ export class Noctide {
     this.track(this.ids.get(target) ?? this.hold(target));
     this.scope?.stops.push(stop);
     opts.signal?.addEventListener('abort', stop, { once: true });
+    return stop;
+  }
+
+  /** `start` runs when a mouse or pen comes over `el`, and what it returns when it leaves. */
+  hover(el: Element, start: HoverStart, opts: GestureOptions = {}): () => void {
+    if (!el) throw new Error('Invalid element (did querySelector find anything?)');
+    return this.gesture(() => attachHover(el, start, (fn) => this.guard('hover', fn)), opts.signal);
+  }
+
+  /** `start` runs on press, and what it returns on release, with `true` if it happened over `el`. */
+  press(el: Element, start: PressStart, opts: GestureOptions = {}): () => void {
+    if (!el) throw new Error('Invalid element (did querySelector find anything?)');
+    return this.gesture(() => attachPress(el, start, (fn) => this.guard('press', fn)), opts.signal);
+  }
+
+  /** One finger moves `el`, two fingers also scale it (and turn it, with `rotate`). */
+  pinch(el: Element, opts: PinchOptions = {}): () => void {
+    if (!el) throw new Error('Invalid element (did querySelector find anything?)');
+    this.drags.get(el)?.();
+    const target = el as unknown as StyleTarget;
+    const layer = opts.layer ?? 'ui';
+    const stop = this.gesture(
+      () =>
+        attachPinch(
+          el as HTMLElement,
+          {
+            read: () => ({
+              x: this.get(target, 'x'),
+              y: this.get(target, 'y'),
+              scale: this.get(target, 'scale'),
+              rotate: this.get(target, 'rotate'),
+            }),
+            move: ({ x, y, scale, rotate }) =>
+              void this.start({ actor: target, to: { x: x!, y: y!, scale: scale!, rotate: rotate! } }, { layer }, true),
+            glide: (to, duration) => void this.start({ actor: target, to, duration, ease: 'outExpo' }, { layer }, true),
+          },
+          opts,
+          (fn) => this.guard('pinch', fn),
+        ),
+      opts.signal,
+      (off) => {
+        if (this.drags.get(el) === off) this.drags.delete(el);
+      },
+    );
+    this.drags.set(el, stop);
+    this.track(this.ids.get(target) ?? this.hold(target));
+    return stop;
+  }
+
+  private guard(source: string, fn: () => void): void {
+    try {
+      fn();
+    } catch (err) {
+      this.onError(err, source);
+    }
+  }
+
+  private gesture(attach: () => () => void, signal?: AbortSignal, after?: (stop: () => void) => void): () => void {
+    if (signal?.aborted) return () => {};
+    const detach = attach();
+    const stop = () => {
+      if (!this.gestures.delete(stop)) return;
+      signal?.removeEventListener('abort', stop);
+      detach();
+      after?.(stop);
+    };
+    this.gestures.add(stop);
+    this.scope?.stops.push(stop);
+    signal?.addEventListener('abort', stop, { once: true });
     return stop;
   }
 
@@ -1219,6 +1370,52 @@ export class Noctide {
 
   /** Shows a run with one browser animation per element. Returns the function that removes it. */
   private mirrorRun(run: Playback): (() => void) | undefined {
+    const frames = this.keyframes(run);
+    if (!frames) return undefined;
+    const { ids, shown, keys } = frames;
+    const list = shown.map((a, n) => mirror(a.el as unknown as Element, keys[n]!, run.duration));
+    const drop = () => {
+      if (run.mirror !== handle) return;
+      run.mirror = undefined;
+      for (const id of ids) if (this.mirrors.get(id) === drop) this.mirrors.delete(id);
+      for (const one of list) one.cancel();
+    };
+    const handle = {
+      time: () => (this.auto ? list[0]!.time() : null),
+      sync: (position: number, rate: number) => {
+        for (const one of list) one.sync(position, rate);
+      },
+    };
+    for (const id of ids) this.mirrors.get(id)?.();
+    run.mirror = handle;
+    for (const id of ids) this.mirrors.set(id, drop);
+    return drop;
+  }
+
+  private scrollMirror(run: Playback, subject: Element, axis: 'x' | 'y', range: string): void {
+    const Timeline = (globalThis as { ViewTimeline?: new (o: object) => object }).ViewTimeline;
+    const frames = Timeline && this.keyframes(run);
+    if (!frames) return;
+    const { ids, shown, keys } = frames;
+    const timeline = new Timeline({ subject, axis });
+    const list = shown.map((a, n) => mirrorScroll(a.el as unknown as Element, keys[n]!, timeline, range));
+    const drop = () => {
+      if (run.mirror !== handle) return;
+      run.mirror = undefined;
+      for (const id of ids) if (this.mirrors.get(id) === drop) this.mirrors.delete(id);
+      for (const cancel of list) cancel();
+    };
+    // resume() and reverse() hand the scene back to the clock
+    const handle = { time: () => null, sync: () => void (run.held || drop()) };
+    for (const id of ids) this.mirrors.get(id)?.();
+    run.mirror = handle;
+    for (const id of ids) this.mirrors.set(id, drop);
+    void run.finished.then(drop);
+    this.scope?.stops.push(drop);
+  }
+
+  /** The run sampled as browser keyframes, or `undefined` if the browser can't show it. */
+  private keyframes(run: Playback) {
     const steps = run.steps;
     if (!steps) return undefined;
     const ids = [...new Set(steps.map((s) => s.actor))];
@@ -1240,23 +1437,7 @@ export class Noctide {
         keys[n]!.push(frame);
       });
     }
-    const list = shown.map((a, n) => mirror(a.el as unknown as Element, keys[n]!, run.duration));
-    const drop = () => {
-      if (run.mirror !== handle) return;
-      run.mirror = undefined;
-      for (const id of ids) if (this.mirrors.get(id) === drop) this.mirrors.delete(id);
-      for (const one of list) one.cancel();
-    };
-    const handle = {
-      time: () => (this.auto ? list[0]!.time() : null),
-      sync: (position: number, rate: number) => {
-        for (const one of list) one.sync(position, rate);
-      },
-    };
-    for (const id of ids) this.mirrors.get(id)?.();
-    run.mirror = handle;
-    for (const id of ids) this.mirrors.set(id, drop);
-    return drop;
+    return { ids, shown, keys };
   }
 
   /**
@@ -1402,6 +1583,7 @@ export class Noctide {
     for (const stop of [...this.scopes]) stop();
     this.loops.clear();
     for (const stop of [...this.drags.values()]) stop();
+    for (const stop of [...this.gestures]) stop();
     this.finishLeaving();
     this.cancelAll();
     this.release();
@@ -1480,6 +1662,20 @@ export class Noctide {
   private render(a: Actor): void {
     if (!a.el) return;
     let state = a.state;
+    if (a.warp) {
+      const { rest } = a.warp;
+      this.stretch(a, (state.scaleX ?? 1) / rest.x, (state.scaleY ?? 1) / rest.y);
+    }
+    if (a.counter) {
+      const c = a.counter;
+      state = {
+        ...state,
+        x: (state.x ?? 0) + c.x,
+        y: (state.y ?? 0) + c.y,
+        scaleX: (state.scaleX ?? 1) * c.scaleX,
+        scaleY: (state.scaleY ?? 1) * c.scaleY,
+      };
+    }
     if (a.added.size) {
       state = { ...state };
       for (const { prop, v } of a.added.values()) {

@@ -222,7 +222,21 @@ noctide.flip(list.children, () => list.append(list.firstElementChild!));
 noctide.flip(list.children, () => item.remove(), { enter: true, leave: true });
 ```
 
-The change passed to `flip` must be synchronous (in React, use `flushSync`).
+While an element is scaled, its child elements and rounded corners are kept from stretching. Text placed directly in the element still stretches, so wrap it in a tag. `correct: false` turns this off.
+
+The change passed to `flip` can be asynchronous. `flip` then returns a promise of the animation, so update the DOM right before your promise resolves. In React, use `flushSync`.
+
+```ts
+await noctide.flip(
+  () => document.querySelectorAll('[data-photo]'),
+  async () => show(await load(id)),
+  { key: (el) => el.getAttribute('data-photo') },
+);
+```
+
+When the change replaces the elements, pass a function as the first argument, as above, to read them again.
+
+With `native: true`, `onScroll` also hands the motion to the browser (`ViewTimeline`), where it can, so it stays smooth while the page is busy. It is ignored with `start`, `end`, `smooth` or `root`.
 
 With `key`, a different element can take the place of another one, such as a thumbnail that becomes a large image. The one that appears starts from the box of the hidden or removed one with the same key.
 
@@ -254,6 +268,11 @@ Works with mouse, touch and pen. The element moves through `x` and `y`.
 - `snap: true` springs it back on release, or pass a spring config.
 - `onStart`, `onMove` and `onEnd` receive the position and the speed in px per second.
 - `inertia: true` keeps it sliding after release; a number changes how far. Ignored with `snap`.
+- `zones` takes elements to drop on. `onMove` and `onEnd` get the one under the pointer as `over`.
+
+```ts
+noctide.drag(card, { zones: document.querySelectorAll('.slot'), snap: true, onEnd: ({ over }) => drop(card, over) });
+```
 
 To follow something that changes all the time, `quickTo` avoids creating an animation for every value:
 
@@ -263,9 +282,35 @@ addEventListener('pointermove', (e) => followX(e.clientX));
 followX.stop();
 ```
 
+## Hover, press and pinch
+
+What the function returns runs when the gesture ends.
+
+```ts
+noctide.hover(button, () => {
+  noctide.play({ actor: button, to: { y: -4 }, duration: 150 });
+  return () => noctide.play({ actor: button, to: { y: 0 }, duration: 150 });
+});
+
+noctide.press(button, () => {
+  noctide.play({ actor: button, to: { scale: 0.95 }, duration: 80 });
+  return (done) => noctide.play({ actor: button, to: { scale: 1 }, spring: true });
+});
+```
+
+`hover` is for mouse and pen only. `press` also works with Enter and space, and `done` is `false` if the pointer was released elsewhere or the touch became a scroll.
+
+`pinch` moves an element with one finger, and scales it with two:
+
+```ts
+noctide.pinch(photo, { scale: [1, 4], rotate: true, inertia: true });
+```
+
+Each of these returns a function that removes it.
+
 ## Cleanup and screen sizes
 
-`context` collects the animations, drags, frame callbacks and scroll or view triggers created inside it. `revert()` removes them and restores the styles. Use `add` for things created later, and return a function for your own cleanup.
+`context` collects the animations, drags, gestures, frame callbacks and scroll or view triggers created inside it. `revert()` removes them and restores the styles. Use `add` for things created later, and return a function for your own cleanup.
 
 ```ts
 const page = noctide.context(() => {
@@ -408,6 +453,18 @@ requestAnimationFrame(function frame(now) {
 With one element per link, `segments(cable.points)` gives each one its `x`, `y`, `angle` and `length`. `x` and `y` are the middle of the link, so place each element with its centre at the container’s top-left corner (negative margins of half its size) and keep the default `transform-origin`.
 
 On your own loop, pausing a Noctide run does not pause it. Call `step` inside `noctide.onFrame()` to pause it with `speed`. There are no collisions.
+
+### Sort
+
+Drag the children of a list into a new order. They move in the DOM, and the list needs `position: relative`.
+
+```ts
+import { sortable } from 'noctide/sort';
+
+const stop = sortable(noctide, list, { onSort: ({ from, to }) => save(from, to) });
+```
+
+It works within one list, without scrolling it or keyboard controls. Call it again after adding items.
 
 ### Path
 

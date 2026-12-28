@@ -8,6 +8,8 @@ export interface DragState {
   /** Pointer speed, in px per second. */
   vx: number;
   vy: number;
+  /** With `zones`: the one under the pointer, or `null`. */
+  over?: Element | null;
 }
 export interface DragOptions {
   /** Move on one axis only. */
@@ -18,6 +20,8 @@ export interface DragOptions {
   snap?: boolean | SpringConfig;
   /** Keep sliding after release. A number sets how far: ms of the release speed, default 325. Ignored with `snap`. */
   inertia?: boolean | number;
+  /** Places to drop on. `state.over` says which one the pointer is on. */
+  zones?: Iterable<Element>;
   onStart?: (state: DragState) => void;
   onMove?: (state: DragState) => void;
   /** Runs after `snap` starts, so an animation played here replaces it. */
@@ -37,14 +41,27 @@ export interface DragHost {
   error(error: unknown): void;
 }
 
+type Grab = DragState & {
+  id: number;
+  time: number;
+  px: number;
+  py: number;
+  from: Point;
+  min: Point;
+  max: Point;
+  /** Layout position when grabbed. */
+  slot: Point;
+  cx: number;
+  cy: number;
+};
+
 /** Follows one pointer at a time. Returns the function that detaches it. */
 export function attachDrag(el: HTMLElement, host: DragHost, opts: DragOptions): () => void {
   const { axis, bounds, snap, inertia } = opts;
   const clamp = (v: number, low: number, high: number) => Math.max(low, Math.min(v, high));
   let home: Point = { x: 0, y: 0 };
   let returning: (() => boolean) | undefined;
-  let grab:
-    (DragState & { id: number; time: number; px: number; py: number; from: Point; min: Point; max: Point }) | undefined;
+  let grab: Grab | undefined;
 
   const notify = (callback: ((state: DragState) => void) | undefined, state: DragState) => {
     try {
@@ -53,7 +70,29 @@ export function attachDrag(el: HTMLElement, host: DragHost, opts: DragOptions): 
       host.error(err);
     }
   };
-  const read = ({ x, y, vx, vy }: DragState): DragState => ({ x, y, vx, vy });
+  const read = ({ x, y, vx, vy, over }: DragState): DragState => ({
+    x,
+    y,
+    vx,
+    vy,
+    ...(over !== undefined && { over }),
+  });
+  const slot = (): Point => ({ x: el.offsetLeft ?? 0, y: el.offsetTop ?? 0 });
+  const zoneAt = (x: number, y: number) =>
+    Array.from(opts.zones!).find((zone) => {
+      if (zone === el) return false;
+      const r = zone.getBoundingClientRect();
+      return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    }) ?? null;
+  /** Keeps the element under the pointer, even if the layout moved it. */
+  const place = (g: Grab) => {
+    const now = slot();
+    const dx = now.x - g.slot.x;
+    const dy = now.y - g.slot.y;
+    g.x = axis === 'y' ? g.from.x : clamp(g.from.x + g.cx - g.px - dx, g.min.x - dx, g.max.x - dx);
+    g.y = axis === 'x' ? g.from.y : clamp(g.from.y + g.cy - g.py - dy, g.min.y - dy, g.max.y - dy);
+    host.move({ x: g.x, y: g.y });
+  };
 
   const down = (e: PointerEvent) => {
     if (grab || e.button !== 0) return;
@@ -73,31 +112,40 @@ export function attachDrag(el: HTMLElement, host: DragHost, opts: DragOptions): 
       Object.assign(max, { x: from.x + b.right - a.right, y: from.y + b.bottom - a.bottom });
     }
     const at = { id: e.pointerId, time: e.timeStamp, px: e.clientX, py: e.clientY };
-    grab = { ...at, ...from, vx: 0, vy: 0, from, min, max };
+    grab = { ...at, ...from, vx: 0, vy: 0, from, min, max, slot: slot(), cx: e.clientX, cy: e.clientY };
+    if (opts.zones) grab.over = zoneAt(e.clientX, e.clientY);
     notify(opts.onStart, read(grab));
   };
 
   const move = (e: PointerEvent) => {
     if (!grab || e.pointerId !== grab.id) return;
-    const x = axis === 'y' ? grab.from.x : clamp(grab.from.x + e.clientX - grab.px, grab.min.x, grab.max.x);
-    const y = axis === 'x' ? grab.from.y : clamp(grab.from.y + e.clientY - grab.py, grab.min.y, grab.max.y);
-    const dt = (e.timeStamp - grab.time) / 1000;
+    const g = grab;
+    // speed comes from the pointer, so a layout change doesn't count as motion
+    const vx = axis === 'y' ? 0 : e.clientX - g.cx;
+    const vy = axis === 'x' ? 0 : e.clientY - g.cy;
+    g.cx = e.clientX;
+    g.cy = e.clientY;
+    const before = { x: g.x, y: g.y };
+    place(g);
+    const dt = (e.timeStamp - g.time) / 1000;
     if (dt > 0) {
-      // Mostly the latest sample, smoothed against jitter.
-      grab.vx = 0.2 * grab.vx + (0.8 * (x - grab.x)) / dt;
-      grab.vy = 0.2 * grab.vy + (0.8 * (y - grab.y)) / dt;
-      grab.time = e.timeStamp;
+      // Mostly the latest sample, smoothed against jitter. Nothing counts past the bounds.
+      g.vx = 0.2 * g.vx + (0.8 * (g.x === before.x ? 0 : vx)) / dt;
+      g.vy = 0.2 * g.vy + (0.8 * (g.y === before.y ? 0 : vy)) / dt;
+      g.time = e.timeStamp;
     }
-    grab.x = x;
-    grab.y = y;
-    host.move({ x, y });
-    notify(opts.onMove, read(grab));
+    if (opts.zones) g.over = zoneAt(e.clientX, e.clientY);
+    const was = slot();
+    notify(opts.onMove, read(g));
+    const is = slot();
+    if (grab === g && (is.x !== was.x || is.y !== was.y)) place(g);
   };
 
   const up = (e: PointerEvent) => {
     if (!grab || e.pointerId !== grab.id) return;
     const state = read(grab);
     const { min, max } = grab;
+    if (opts.zones && e.type === 'pointercancel') state.over = null;
     // A pointer that rested before release has no speed.
     if (e.type !== 'pointerup' || e.timeStamp - grab.time > 100) state.vx = state.vy = 0;
     grab = undefined;
