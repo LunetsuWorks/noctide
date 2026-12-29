@@ -85,8 +85,8 @@ export function reach({ root, joint, tip, bend, limits }: Limb, target: Point): 
     joint: held,
     reached:
       out &&
-      Math.abs(Math.sin(((first - free.root) * Math.PI) / 360)) < 1e-9 &&
-      Math.abs(Math.sin(((held - free.joint) * Math.PI) / 360)) < 1e-9,
+      distance(spin(spin(tip, root, first), spin(joint, root, first), held), target) <=
+        1e-6 * (distance(root, joint) + distance(joint, tip)),
   };
 }
 

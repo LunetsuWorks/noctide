@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.17.2 - 2026-12-29
+
+### Fixed
+
+- A color animated on a missing field throws again, instead of writing `NaN`.
+- `reach` reports `reached` by where the tip ends up.
+- `revert()` removes an SVG attribute that did not exist before.
+- `splitText().lines()` with positioned elements inside the text.
+
 ## 0.17.1 - 2026-12-29
 
 ### Fixed

@@ -67,18 +67,25 @@ export function splitText(el: HTMLElement): Split {
     lines() {
       const lines: HTMLElement[][] = [];
       const rtl = typeof getComputedStyle === 'function' && getComputedStyle(el).direction === 'rtl';
-      let prev: HTMLElement | undefined;
+      const place = (node: HTMLElement) => {
+        const at = { left: node.offsetLeft, top: node.offsetTop, width: node.offsetWidth, height: node.offsetHeight };
+        for (let p = node.offsetParent as HTMLElement | null; p; p = p.offsetParent as HTMLElement | null) {
+          at.left += p.offsetLeft;
+          at.top += p.offsetTop;
+        }
+        return at;
+      };
+      let prev: ReturnType<typeof place> | undefined;
       for (const word of words) {
+        const now = place(word);
         // offset positions ignore transforms, so words that are still animating stay on their line
         const wrapped =
           !prev ||
-          (prev.offsetHeight > 0 && word.offsetTop >= prev.offsetTop + prev.offsetHeight) ||
-          (rtl
-            ? word.offsetLeft + word.offsetWidth > prev.offsetLeft + prev.offsetWidth / 2
-            : word.offsetLeft < prev.offsetLeft + prev.offsetWidth / 2);
+          (prev.height > 0 && now.top >= prev.top + prev.height) ||
+          (rtl ? now.left + now.width > prev.left + prev.width / 2 : now.left < prev.left + prev.width / 2);
         if (wrapped) lines.push([]);
         lines[lines.length - 1]!.push(word);
-        prev = word;
+        prev = now;
       }
       return lines;
     },

@@ -13,7 +13,7 @@ import { splitText } from '../src/split.js';
 import { typewrite } from '../src/typewriter.js';
 import { measureWarp } from '../src/warp.js';
 import { bind } from '../src/bind.js';
-import { pose } from '../src/reach.js';
+import { reach, pose } from '../src/reach.js';
 import { rope } from '../src/rope.js';
 
 let passed = 0;
@@ -664,5 +664,39 @@ ok(resolveEase(null as unknown as undefined)(1) === 1, 'null ease');
   m.play({ actor: el, from: { blur: 8 }, to: { blur: 0 }, ...lin });
   m.update(100);
   ok(el.css.filter === 'none', 'no filter at blur 0');
+}
+// a target on the root is reached, even with the shoulder held by a limit
+{
+  const limb = {
+    root: { x: 0, y: 0 },
+    joint: { x: 50, y: 0 },
+    tip: { x: 100, y: 0 },
+    limits: { root: [10, 20] as const },
+  };
+  ok(reach(limb, { x: 0, y: 0 }).reached, 'reached under a limit');
+}
+// revert() removes an attribute that was not there
+{
+  const attrs: Record<string, string> = {};
+  const circle = {
+    ...fake(),
+    getAttribute: (k: string) => attrs[k] ?? null,
+    setAttribute: (k: string, v: string) => void (attrs[k] = v),
+    removeAttribute: (k: string) => void delete attrs[k],
+  };
+  const m = make();
+  bind(m, 'c', circle, ['r']);
+  const c = m.context(() => void m.play({ actor: 'c', to: { r: 20 }, ...lin }));
+  m.update(100);
+  c.revert();
+  ok(!('r' in attrs), 'attribute removed');
+}
+// a missing color is an error, not NaN
+{
+  const obj: { color?: string } = {};
+  ok(
+    throws(() => make().play({ actor: obj, from: { color: '#f00' }, to: { color: '#00f' }, ...lin })),
+    'missing color',
+  );
 }
 console.log(`edge: ${passed} checks passed`);

@@ -12,11 +12,12 @@ export function bind(noctide: Noctide, id: string, target: object, names: readon
   const initial: Props = {};
   const shapes: Record<string, string> = {};
   const text = new Set<string>();
+  const missing = new Set(element ? names.filter((name) => element.getAttribute(name) === null) : []);
   for (const name of names) {
     const raw: unknown = element ? (element.getAttribute(name) ?? 0) : values[name];
     const number = typeof raw === 'string' && !raw.trim() ? NaN : Number(raw);
     if (Number.isFinite(number)) {
-      initial[`--${name}`] = number;
+      if (!missing.has(name)) initial[`--${name}`] = number;
       if (typeof raw === 'string' && !element) text.add(name);
       continue;
     }
@@ -37,9 +38,12 @@ export function bind(noctide: Noctide, id: string, target: object, names: readon
     getPropertyValue(property: string): string {
       const name = property.slice(2);
       if (!property.startsWith('--') || !names.includes(name)) return '';
-      return String(element ? (element.getAttribute(name) ?? 0) : values[name]);
+      return String(element ? (element.getAttribute(name) ?? '') : values[name]);
     },
-    removeProperty() {},
+    removeProperty(property: string) {
+      const name = property.slice(2);
+      if (property.startsWith('--') && missing.has(name)) element!.removeAttribute(name);
+    },
   };
   noctide.actor(id, { style, bound: new Set(names), shapes } as unknown as HTMLElement, initial);
 }

@@ -1402,7 +1402,7 @@ export class Noctide {
       if (!a || !prop.startsWith('--') || !(a.source || prop.startsWith(ATTR))) continue;
       // a field that does not exist yet starts at `from`
       const values = a.source as Record<string, unknown> | undefined;
-      if (values && item.from !== undefined) values[prop.slice(2)] ??= item.from;
+      if (values && item.from !== undefined && !/[#~]/.test(item.prop)) values[prop.slice(2)] ??= item.from;
       if (!learned.has(`${item.actor}|${prop}`)) this.learn(a, prop);
       learned.add(`${item.actor}|${prop}`);
     }
