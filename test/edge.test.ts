@@ -657,4 +657,12 @@ ok(resolveEase(null as unknown as undefined)(1) === 1, 'null ease');
   );
   delete g.document;
 }
+// a finished unblur leaves no filter behind
+{
+  const m = make();
+  const el = fake();
+  m.play({ actor: el, from: { blur: 8 }, to: { blur: 0 }, ...lin });
+  m.update(100);
+  ok(el.css.filter === 'none', 'no filter at blur 0');
+}
 console.log(`edge: ${passed} checks passed`);

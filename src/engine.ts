@@ -1890,7 +1890,9 @@ export class Noctide {
     for (const p of ['brightness', 'contrast', 'saturate', 'grayscale', 'sepia'] as const) {
       if (has(p)) filters.push(`${p}(${n(Math.max(0, s[p]!))})`);
     }
-    if (filters.length) set('filter', filters.join(' '));
+    // even blur(0px) traps `position: fixed` children, while `none` also keeps a CSS blur away
+    const clear = filters.length === 1 && filters[0] === 'blur(0px)';
+    if (filters.length) set('filter', clear ? 'none' : filters.join(' '));
     const colors = new Map<string, number[]>();
     const shapes = new Map<string, number[]>();
     for (const [k, v] of Object.entries(s)) {
