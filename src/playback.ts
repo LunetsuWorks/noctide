@@ -575,7 +575,7 @@ const MOTION = new Set<string>([
 export interface Mirror {
   /** ms on the browser clock, or `null` while it can't lead. */
   time(): number | null;
-  sync(position: number, rate: number): void;
+  sync(position: number, rate: number, seek?: boolean): void;
 }
 export interface Value {
   s: Track;
@@ -697,8 +697,8 @@ export class Playback extends Run {
   }
 
   /** @internal Keeps the browser animation in step. */
-  syncMirror(): void {
-    this.mirror?.sync(this.time, this.paused ? 0 : this.rate * this.layerSpeed() * this.dir);
+  syncMirror(seek = false): void {
+    this.mirror?.sync(this.time, this.paused ? 0 : this.rate * this.layerSpeed() * this.dir, seek);
   }
 
   /** @internal The steps, if this run can be shown by the browser. */
@@ -846,7 +846,7 @@ export class Playback extends Run {
     this.skipping = false;
     this.paused = this.held = false;
     this.advance(0);
-    this.syncMirror();
+    this.syncMirror(true);
     this.host.flush();
     this.host.wake();
   }
@@ -880,7 +880,7 @@ export class Playback extends Run {
     if (t > this.time && !this.fire(t)) return;
     this.apply(t);
     this.time = t;
-    this.syncMirror();
+    this.syncMirror(true);
     this.host.flush();
     if (reopened && t >= this.plan.total) this.end('completed');
   }

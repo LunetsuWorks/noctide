@@ -8,6 +8,7 @@
 - `reach` reports `reached` by where the tip ends up.
 - `revert()` removes an SVG attribute that did not exist before.
 - `splitText().lines()` with positioned elements inside the text.
+- A short `seek()` reaches the browser animation of `native: true`.
 
 ## 0.17.1 - 2026-12-29
 

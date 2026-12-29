@@ -5,7 +5,7 @@ export function mirror(el: Element, frames: Record<string, string | number>[], d
     last = 0;
   return {
     time: () => (speed ? (animation.currentTime as number | null) : null),
-    sync(position: number, rate: number) {
+    sync(position: number, rate: number, seek = false) {
       // pausing first makes the time set below apply at once
       if (!rate) animation.pause();
       // setting the time of a moving animation on every call would make it stutter
@@ -13,7 +13,7 @@ export function mirror(el: Element, frames: Record<string, string | number>[], d
       // a jump against the direction of play is a seek, however small
       const jumped = (position - last) * rate < 0;
       last = position;
-      if (!rate || rate !== speed || jumped || now === null || Math.abs(now - position) > 40)
+      if (seek || !rate || rate !== speed || jumped || now === null || Math.abs(now - position) > 40)
         animation.currentTime = position;
       speed = rate;
       if (rate) {

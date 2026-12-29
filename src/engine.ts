@@ -1484,8 +1484,8 @@ export class Noctide {
     };
     const handle = {
       time: () => (this.auto ? list[0]!.time() : null),
-      sync: (position: number, rate: number) => {
-        for (const one of list) one.sync(position, rate);
+      sync: (position: number, rate: number, seek?: boolean) => {
+        for (const one of list) one.sync(position, rate, seek);
       },
     };
     for (const id of ids) this.mirrors.get(id)?.();
