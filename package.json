@@ -55,7 +55,7 @@
   "sideEffects": false,
   "scripts": {
     "build": "tsc",
-    "test": "tsc && node dist/test/engine.test.js && node dist/test/reach.test.js && node dist/test/rope.test.js && node dist/test/extras.test.js && node dist/test/features.test.js && node dist/test/controls.test.js && node dist/test/motion.test.js && node dist/test/shapes.test.js && node dist/test/core.test.js && node dist/test/interaction.test.js && node dist/test/selector.test.js && node dist/test/bugs.test.js",
+    "test": "tsc && node dist/test/engine.test.js && node dist/test/reach.test.js && node dist/test/rope.test.js && node dist/test/extras.test.js && node dist/test/features.test.js && node dist/test/controls.test.js && node dist/test/motion.test.js && node dist/test/shapes.test.js && node dist/test/core.test.js && node dist/test/interaction.test.js && node dist/test/selector.test.js && node dist/test/edge.test.js",
     "prepublishOnly": "npm test"
   },
   "devDependencies": {

@@ -657,4 +657,4 @@ ok(resolveEase(null as unknown as undefined)(1) === 1, 'null ease');
   );
   delete g.document;
 }
-console.log(`bugs: ${passed} checks passed`);
+console.log(`edge: ${passed} checks passed`);
