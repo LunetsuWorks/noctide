@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.17.0 - 2026-12-28
+
+### Added
+
+- `pin` works inside containers that scroll on their own, and accepts a `signal`.
+- `quickTo` takes the fields of a plain object or of a `bind()` actor.
+
+### Changed
+
+- Giving an element a second actor name now throws. Call `removeActor()` first.
+- A selector that matches nothing in `stagger()` now throws.
+- Invalid values now throw: layer speed, negative `inertia`, `typewrite` speed, `columns` and `from` in `stagger()`, and rope `damping`.
+- `pivot()` throws on the outer `<svg>`.
+- With reduced motion, `typewrite` shows the whole text at once, without calling `onChar`.
+- `destroy()` runs the cleanups returned by `context()`.
+
+### Fixed
+
+- `context().revert()`, `restore()` and snapshots keep the values that were there before.
+- Loops, function values, `from`, segment eases and unit conversion in several edge cases.
+- `drag` under scaled or scrolled containers, and `pinch` with another `transform-origin`.
+- `flip` with uniform scale or percentage corners, `sortable` flickering and `splitText` lines.
+
 ## 0.16.0 - 2026-12-28
 
 ### Added

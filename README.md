@@ -521,7 +521,7 @@ The result is made of straight segments; raise `points` for more detail. Holes a
 
 - **Commands:** run your own code from a sequence with `noctide.command()`
 - **Save and restore:** `noctide.snapshot()` and `noctide.restore()`, for named actors (`noctide.actor()`)
-- **Reduced motion:** follows `prefers-reduced-motion`
+- **Reduced motion:** follows `prefers-reduced-motion`. `typewrite` then shows the whole text at once
 
 Call `noctide.destroy()` when you no longer need the instance. It also runs the cleanups returned by `context()`, without restoring the styles of those contexts.
 
