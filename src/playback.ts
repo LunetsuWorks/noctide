@@ -73,7 +73,7 @@ function valueAt(s: Track, ms: number): number {
   const k = Math.floor(ms / s.dur);
   let p = (ms - k * s.dur) / s.dur;
   const back = s.yoyo && k % 2 === 1;
-  // springs play forward on the way back too, not time-reversed
+  // a spring's own yoyo plays forward on the way back; a yoyo group rewinds it like the rest
   if (s.spring) {
     const [a, b] = back ? [s.path[1]!, s.path[0]!] : [s.path[0]!, s.path[1]!];
     return s.spring.at(a, b, k === 0 ? s.v0 : 0, (p * s.dur) / 1000);
@@ -85,7 +85,8 @@ function valueAt(s: Track, ms: number): number {
   let i = 0;
   while (i < n - 1 && e >= start(i + 1)) i++;
   let u = s.times ? (e - start(i)) / (start(i + 1) - start(i)) : e * n - i;
-  if (s.eases) u = s.eases[i]!(u);
+  // an overshooting main ease leaves 0..1, where a segment ease means nothing
+  if (s.eases && u >= 0 && u <= 1) u = s.eases[i]!(u);
   return s.path[i]! + (s.path[i + 1]! - s.path[i]!) * u;
 }
 const sample = (s: Track, ms: number) => valueAt(s, s.mirror ? span(s) - ms : ms);
@@ -109,6 +110,8 @@ export interface Catalog {
   expand(targets: Targets): Target[];
   hasFx(name: string): boolean;
   hasCommand(name: string): boolean;
+  /** A variable whose current value has a unit. */
+  hasUnit(actor: string, prop: string): boolean;
   /** Builds a scene registered with defineCue(). */
   cue(name: string, params: Record<string, unknown>): Cue;
   /** The values of a `bind()` actor. */
@@ -215,24 +218,32 @@ export function compile(cue: Cue, cat: Catalog, pxOnly = false): Plan {
     if (fn && at !== Infinity) items.push({ kind: 'call', at, name: () => fn(), arg: undefined, onSkip: 'run' });
   };
 
+  // a one-shot iterable can only be read once
+  const seen = new Map<Targets, Target[]>();
+  const expand = (targets: Targets): Target[] => {
+    let list = seen.get(targets);
+    if (!list) seen.set(targets, (list = cat.expand(targets)));
+    return list;
+  };
+
   let depth = 0;
   const walk = (c: Cue, at: number): number => {
     let start = at;
+    let own: Extract<Cue, { to: unknown }>[] | undefined;
     if ('to' in c) {
-      const count = cat.expand(c.actor).length;
-      const delays = Array.from({ length: count }, (_, i) =>
-        time((valuesFor(c, i, count).delay as number | undefined) ?? 0, 'delay'),
-      );
+      const count = expand(c.actor).length;
+      own = Array.from({ length: count }, (_, i) => valuesFor(c, i, count));
+      const delays = own.map((v) => time((v.delay as number | undefined) ?? 0, 'delay'));
       if (delays.length) start = at + Math.min(...delays);
     }
     callback(start, c.onStart);
-    const end = step(c, at);
+    const end = step(c, at, own);
     if (c.onUpdate && end !== Infinity) items.push({ kind: 'update', at: start, dur: end - start, fn: c.onUpdate });
     callback(end, c.onComplete);
     return end;
   };
 
-  const step = (c: Cue, at: number): number => {
+  const step = (c: Cue, at: number, own?: Extract<Cue, { to: unknown }>[]): number => {
     if ('cue' in c) {
       if (++depth > 50) throw new Error(`Cue calls itself: "${c.cue}"`);
       // labels inside a cue are its own, so it can be used more than once
@@ -253,13 +264,13 @@ export function compile(cue: Cue, cat: Catalog, pxOnly = false): Plan {
       return at;
     }
     if ('stopFx' in c) {
-      for (const t of cat.expand(c.actor)) items.push({ kind: 'stopFx', at, actor: cat.resolve(t), id: c.stopFx });
+      for (const t of expand(c.actor)) items.push({ kind: 'stopFx', at, actor: cat.resolve(t), id: c.stopFx });
       return at;
     }
     if ('fx' in c) {
       if (!cat.hasFx(c.fx)) throw new Error(`Unknown effect: "${c.fx}"`);
       const dur = c.duration === undefined ? undefined : time(c.duration, 'duration');
-      for (const t of cat.expand(c.actor)) {
+      for (const t of expand(c.actor)) {
         items.push({
           kind: 'fx',
           at,
@@ -272,10 +283,10 @@ export function compile(cue: Cue, cat: Catalog, pxOnly = false): Plan {
       }
       return at + (dur ?? 0);
     }
-    const targets = cat.expand(c.actor);
+    const targets = expand(c.actor);
     let end = at;
     targets.forEach((target, i) => {
-      end = Math.max(end, animate(valuesFor(c, i, targets.length), target, at));
+      end = Math.max(end, animate(own![i]!, target, at));
     });
     return end;
   };
@@ -306,7 +317,11 @@ export function compile(cue: Cue, cat: Catalog, pxOnly = false): Plan {
           : Object.hasOwn(DEFAULTS, k) || k.startsWith('--')
             ? k
             : toKebab(k);
-    const fromMap = new Map(Object.entries(c.from ?? {}).map(([k, v]) => [norm(k), v] as const));
+    const fromMap = new Map(
+      Object.entries(c.from ?? {})
+        .filter(([, v]) => v !== undefined)
+        .map(([k, v]) => [norm(k), v] as const),
+    );
     const known = new Set<string>();
     const seg = (
       prop: Prop,
@@ -373,7 +388,8 @@ export function compile(cue: Cue, cat: Catalog, pxOnly = false): Plan {
       if (raw === undefined) continue;
       const name = norm(key);
       known.add(name);
-      const from = fromMap.get(name);
+      let from = fromMap.get(name);
+      if (from === 'auto' && (name === 'width' || name === 'height')) from = `${cat.measure(id, name)}px`;
       const list = Array.isArray(raw) ? raw : [raw];
       const split = list.map(operand);
       const relative = split.some(([op]) => op) ? split.map(([op]) => op) : undefined;
@@ -385,9 +401,12 @@ export function compile(cue: Cue, cat: Catalog, pxOnly = false): Plan {
         values = values.map((v) => (v === 'auto' ? size : v));
       }
       const direct = name.startsWith('--') && (name.startsWith('--attr:') || !!bound?.has(name.slice(2)));
-      const plain = [...values, from].every(
-        (v) => v === undefined || typeof v === 'number' || (!!relative && Number.isFinite(Number(v))),
-      );
+      // '+=10' on a variable such as `1rem` keeps its unit
+      const plain =
+        !(relative && name.startsWith('--') && !direct && cat.hasUnit(id, name)) &&
+        [...values, from].every(
+          (v) => v === undefined || typeof v === 'number' || (!!relative && Number.isFinite(Number(v))),
+        );
       const numeric = Object.hasOwn(DEFAULTS, name) || direct || (name.startsWith('--') && plain);
       if (c.add && !numeric) throw new Error(`add only works on numbers (${id}.${key})`);
       if (name === 'x' || name === 'y' || name === 'z') {
@@ -472,7 +491,8 @@ export function compile(cue: Cue, cat: Catalog, pxOnly = false): Plan {
   ): void => {
     const read = (v: unknown): { n: number; unit: string } => {
       if (typeof v === 'number') return { n: v, unit: 'px' };
-      const m = typeof v === 'string' ? /^\s*(-?(?:\d+\.?\d*|\.\d+))([a-z]+|%)?\s*$/.exec(v) : null;
+      const m =
+        typeof v === 'string' ? /^\s*(-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)([a-z]+|%)?\s*$/.exec(v.toLowerCase()) : null;
       const unit = m?.[2] ?? 'px';
       const ok = m && (m[2] || relative) && isLength(unit) && !(name === 'z' && unit === '%');
       return { n: ok ? Number(m[1]) : NaN, unit };
@@ -699,11 +719,7 @@ export class Playback extends Run {
     if (this.dir < 0) {
       if (t <= 0) this.end('reversed');
     } else if (t >= this.plan.total && !this.events.some((e) => e.due <= t)) {
-      for (const channel of this.channels) {
-        const list = this.tracks.get(channel)!;
-        const last = list[list.length - 1]!;
-        if (last.auto) this.host.release(last.actor, last.prop);
-      }
+      this.releaseAuto();
       this.end(this.skipping ? 'skipped' : 'completed');
     }
   }
@@ -754,6 +770,8 @@ export class Playback extends Run {
         } else if (next.at <= now) s = next;
       }
       const t = local(s.loop);
+      // before the first step of a new pass, the value rests where the last step left it
+      if (wrapped && t < s.at) s = list.filter((x) => x.loop).pop()!;
       let ms = t - s.at;
       if (wrapped && ms < 0) ms = span(s);
       const rewound = this.dir < 0 && now <= 0;
@@ -796,7 +814,6 @@ export class Playback extends Run {
   resume(): void {
     this.paused = false;
     this.syncMirror();
-    if (!this.held) return;
     this.held = false;
     this.host.wake();
   }
@@ -868,6 +885,14 @@ export class Playback extends Run {
     if (reopened && t >= this.plan.total) this.end('completed');
   }
 
+  private releaseAuto(): void {
+    for (const channel of this.channels) {
+      const list = this.tracks.get(channel)!;
+      const last = list[list.length - 1]!;
+      if (last.auto) this.host.release(last.actor, last.prop);
+    }
+  }
+
   /** Jumps to the end state through the same path as normal playback. */
   skip(): void {
     if (this.reason || this.skipping) return;
@@ -885,6 +910,7 @@ export class Playback extends Run {
     if (!this.fire(end)) return;
     this.apply(end);
     this.time = end;
+    this.releaseAuto();
     this.end('skipped');
   }
 
@@ -908,7 +934,7 @@ export class Playback extends Run {
 
   /** Writes where this playback will end up, for snapshots. */
   settle(
-    put: (actor: string, prop: Prop, v: number, unit?: string) => void,
+    put: (actor: string, prop: Prop, v: number, unit?: string, auto?: boolean) => void,
     fx: (e: Extract<Event, { kind: 'fx' | 'stopFx' }>) => void,
   ): void {
     for (const c of this.channels) {
@@ -916,7 +942,13 @@ export class Playback extends Run {
       const last = list[list.length - 1]!;
       if (last.add) continue;
       const v = this.dir < 0 ? list[0]!.path[0]! : final(last);
-      put(last.actor, last.prop, last.modify && !last.prop.includes('#') ? last.modify(v) : v, last.unit);
+      put(
+        last.actor,
+        last.prop,
+        last.modify && !last.prop.includes('#') ? last.modify(v) : v,
+        last.unit,
+        this.dir > 0 && last.auto,
+      );
     }
     for (const it of this.events) if (it.due < Infinity && it.kind !== 'call') fx(it);
   }

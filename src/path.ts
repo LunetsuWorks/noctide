@@ -40,6 +40,8 @@ export function motionPath(actor: Targets, path: Measurable, opts: PathOptions =
     angles = points.map((_, i) => {
       const a = points[Math.max(0, i - 1)]!;
       const b = points[Math.min(samples, i + 1)]!;
+      // two points on the same spot have no direction
+      if (previous !== undefined && a.x === b.x && a.y === b.y) return previous;
       let angle = (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI + extra;
       // no full turn when the angle wraps around
       if (previous !== undefined) angle -= 360 * Math.round((angle - previous) / 360);

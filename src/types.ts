@@ -143,6 +143,8 @@ export interface Snapshot {
   v: 1;
   actors: Record<string, Props>;
   units?: Record<string, Record<string, string>>;
+  /** Sizes left to the layout (`auto`). */
+  auto?: Record<string, string[]>;
   fx: { actor: string; id: string; name: string; params: FxParams; layer?: Layer }[];
 }
 

@@ -104,6 +104,20 @@ function canvasColor(text: string): string | null {
   return a === b ? a : null;
 }
 
+/** Display P3 to sRGB. Colors outside sRGB are clipped later. */
+function p3ToRgb(rgb: number[]): number[] {
+  const [r = NaN, g = NaN, b = NaN] = rgb.map((v) => {
+    const x = v / 255;
+    return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+  });
+  const encode = (x: number) => 255 * (x <= 0.0031308 ? x * 12.92 : 1.055 * x ** (1 / 2.4) - 0.055);
+  return [
+    1.2249401 * r - 0.2249404 * g,
+    -0.0420569 * r + 1.0420571 * g,
+    -0.0196376 * r - 0.0786361 * g + 1.0982735 * b,
+  ].map(encode);
+}
+
 /** Hex, rgb(), hsl(), lab(), lch(), oklab(), oklch(), color(srgb ...), transparent and, in browsers, named colors. */
 export function parseColor(text: string, probe = true): number[] | null {
   const t = text.trim().toLowerCase();
@@ -119,13 +133,14 @@ export function parseColor(text: string, probe = true): number[] | null {
   const fn = /^(rgba?|hsla?|oklab|oklch|lab|lch|color)\((.*)\)$/.exec(t);
   if (fn) {
     const parts = fn[2]!.split(/[\s,/]+/).filter(Boolean);
-    const pct = (p: string, full: number) => (p.endsWith('%') ? (parseFloat(p) / 100) * full : parseFloat(p));
+    const pct = (p: string, full: number) =>
+      p === 'none' ? 0 : p.endsWith('%') ? (parseFloat(p) / 100) * full : parseFloat(p);
     let rgb: number[], alpha: string | undefined;
     if (fn[1]!.startsWith('rgb')) {
       rgb = parts.slice(0, 3).map((p) => pct(p, 255));
       alpha = parts[3];
     } else if (fn[1]!.startsWith('hsl')) {
-      const deg = hue(parts[0] ?? '');
+      const deg = parts[0] === 'none' ? 0 : hue(parts[0] ?? '');
       rgb = hslToRgb(((deg % 360) + 360) % 360, pct(parts[1] ?? '', 1), pct(parts[2] ?? '', 1));
       alpha = parts[3];
     } else if (fn[1] !== 'color') {
@@ -141,8 +156,9 @@ export function parseColor(text: string, probe = true): number[] | null {
       }
       alpha = parts[3];
     } else {
-      if (parts[0] !== 'srgb') return null;
+      if (parts[0] !== 'srgb' && parts[0] !== 'display-p3') return null;
       rgb = parts.slice(1, 4).map((p) => pct(p, 1) * 255);
+      if (parts[0] === 'display-p3') rgb = p3ToRgb(rgb);
       alpha = parts[4];
     }
     const a = alpha === undefined ? 1 : pct(alpha, 1);
@@ -262,11 +278,26 @@ export function readColorCss(el: StyleTarget, name: string): number[] | null | u
 function pxPer(el: StyleTarget, name: string, unit: string, inline: string | undefined): number | null {
   if (unit === 'px') return 1;
   const style = el.style as StyleTarget['style'] & { getPropertyValue?: (n: string) => string };
-  const prev = inline ?? style.getPropertyValue?.(name) ?? '';
-  style.setProperty(name, `100${unit}`);
-  const got = computed(el, name) ?? '';
-  if (prev) style.setProperty(name, prev);
-  else style.removeProperty(name);
+  // `max-width: 50%` stays a percentage when computed, so a size is measured on `width` or `height`
+  const probe = name.replace(/^(min|max)-(?=width$|height$)/, '');
+  // whatever would hold the probed value back is lifted while measuring
+  const lifted: [string, string][] = [['transition-property', 'none']];
+  if (probe === 'width' || probe === 'height') {
+    lifted.push([`min-${probe}`, '0px'], [`max-${probe}`, 'none']);
+    lifted.push(['flex-grow', '0'], ['flex-shrink', '0'], ['flex-basis', 'auto']);
+  }
+  const read = (n: string) => style.getPropertyValue?.(n) ?? '';
+  const write = (n: string, value: string) => (value ? style.setProperty(n, value) : style.removeProperty(n));
+  const saved = lifted.map(([n]) => [n, read(n)] as const);
+  const prev = probe === name ? (inline ?? read(name)) : read(probe);
+  for (const [n, value] of lifted) write(n, value);
+  write(probe, `100${unit}`);
+  const got = computed(el, probe) ?? '';
+  write(probe, prev);
+  for (const [n, value] of saved.slice(1)) write(n, value);
+  // settle the old value before transitions come back, or one would start from the probe
+  computed(el, probe);
+  write(...(saved[0] as [string, string]));
   const m = LEN.exec(got.toLowerCase());
   const px = m && m[2] === 'px' ? Number(m[1]) : 0;
   return px ? px / 100 : null;

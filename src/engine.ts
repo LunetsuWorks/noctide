@@ -82,6 +82,8 @@ interface Actor {
   /** Inline values from before the first write. */
   original: Map<string, string>;
   seeded: Set<string>;
+  /** Sizes that ended on `auto`. */
+  auto?: Set<string>;
   units: Record<string, string>;
   anon: boolean;
   /** The plain object behind `el`. */
@@ -195,6 +197,10 @@ type Box = Record<'x' | 'y' | 'scaleX' | 'scaleY', number>;
 export type FlipTargets = Element | Iterable<Element> | (() => Element | Iterable<Element>);
 export type Command = (arg: unknown, ctx: { skipping: boolean }) => void;
 
+const UNITLESS = new Set(
+  'font-weight z-index flex-grow flex-shrink fill-opacity stroke-opacity stop-opacity flood-opacity order'.split(' '),
+);
+
 /** The computed value as text, for elements in a page. */
 function readText(el: StyleTarget, name: string): string | undefined {
   if (typeof getComputedStyle !== 'function' || (el as { nodeType?: number }).nodeType !== 1) return undefined;
@@ -258,6 +264,10 @@ export class Noctide {
   private readonly owners = new Map<string, { lose(channel: string): void }>();
   private scope: Scope | undefined;
   private readonly scopes = new Set<() => void>();
+  /** Actors released because their element left the page. */
+  private readonly pruned = new WeakSet<Actor>();
+  /** Cleanups returned by `context()` setups that are still to run. */
+  private readonly cleanups = new Set<() => void>();
   private readonly dirty = new Set<Actor>();
   private readonly auto: boolean;
   private readonly onError: (error: unknown, source: string) => void;
@@ -285,20 +295,23 @@ export class Noctide {
     // Followers such as text CSS animations bypass update(), so pausing applies on assignment.
     const values: Record<Layer, number> = { scene: 1, ui: 1 };
     const sync = () => this.syncSpeed();
+    const set = (layer: Layer, v: number) => {
+      if (!Number.isFinite(v) || v < 0) throw new Error(`Invalid speed: ${v}`);
+      values[layer] = v;
+      sync();
+    };
     this.speed = {
       get scene() {
         return values.scene;
       },
       set scene(v) {
-        values.scene = v;
-        sync();
+        set('scene', v);
       },
       get ui() {
         return values.ui;
       },
       set ui(v) {
-        values.ui = v;
-        sync();
+        set('ui', v);
       },
     };
     const query =
@@ -319,8 +332,11 @@ export class Noctide {
 
   /** Name an element to use it in JSON cues and snapshots. */
   actor(id: string, el: StyleTarget | null = null, initial: Props = {}): this {
-    this.discard(id);
     const known = el ? this.ids.get(el) : undefined;
+    if (known !== undefined && known !== id && this.actors.get(known)?.anon === false) {
+      throw new Error(`actor: this element is already "${known}"; call removeActor("${known}") first`);
+    }
+    this.discard(id);
     if (known && this.actors.get(known)?.anon) this.discard(known);
     this.register(id, el, initial, false);
     return this;
@@ -333,6 +349,13 @@ export class Noctide {
     }
     const id = typeof target === 'string' ? target : this.ids.get(target);
     if (id === undefined) return;
+    const el = this.actors.get(id)?.el;
+    if (el) this.drags.get(el as unknown as HTMLElement)?.();
+    this.forget(id);
+  }
+
+  /** Drops the actor but leaves its drag or pinch attached, such as when it is renamed. */
+  private forget(id: string): void {
     this.mirrors.get(id)?.();
     this.disown(id);
     const a = this.actors.get(id);
@@ -384,7 +407,7 @@ export class Noctide {
     const old = this.actors.get(id);
     if (!old) return;
     if (old.el) for (const key of old.cache.keys()) put(old.el, key, null);
-    this.removeActor(id);
+    this.forget(id);
   }
 
   private resolve(target: Target, pending: Map<object, string>): string {
@@ -416,7 +439,9 @@ export class Noctide {
       if (!a.anon || a.fx.size || (a.el as { isConnected?: boolean } | null)?.isConnected !== false) continue;
       if (a.added.size) continue;
       const active = [...this.owners].some(([c, p]) => c.startsWith(`${id}|`) && (this.runs as Set<unknown>).has(p));
-      if (!active) this.removeActor(id);
+      if (active) continue;
+      this.pruned.add(a);
+      this.forget(id);
     }
   }
 
@@ -518,8 +543,8 @@ export class Noctide {
         a.units[prop] = found.unit;
       }
     }
-    if (a.state[prop] === undefined) return (a.units[prop] = want ?? a.units[prop] ?? 'px');
-    const have = (a.units[prop] ??= want ?? 'px');
+    if (a.state[prop] === undefined) return (a.units[prop] = want ?? a.units[prop] ?? (UNITLESS.has(prop) ? '' : 'px'));
+    const have = (a.units[prop] ??= want ?? (UNITLESS.has(prop) ? '' : 'px'));
     if (want === undefined || want === have) return have;
     // a variable has no layout of its own, so its units are measured as a width
     const variable = prop.startsWith('--');
@@ -558,8 +583,8 @@ export class Noctide {
   private unsize(id: string, prop: Prop): void {
     const a = this.actors.get(id);
     if (!a) return;
+    (a.auto ??= new Set()).add(prop);
     delete a.state[prop];
-    delete a.units[prop];
     delete a.velocity[prop];
     a.seeded.delete(prop);
     a.cache.delete(prop);
@@ -604,14 +629,18 @@ export class Noctide {
    * For values that change all the time, such as following the pointer: returns a function that
    * sends `prop` toward a new value with a spring, without creating an animation each time.
    */
-  quickTo(target: Target, prop: NativeProp | `--${string}`, opts: QuickOptions = {}): QuickTo {
-    if (!Object.hasOwn(DEFAULTS, prop) && !prop.startsWith('--')) {
-      throw new Error(`quickTo: "${prop}" is not a number property`);
-    }
+  quickTo(target: Target, name: NativeProp | `--${string}` | (string & {}), opts: QuickOptions = {}): QuickTo {
     const { layer = 'ui' } = opts;
     const motion = spring(opts.spring ?? { duration: 300 });
-    const id = this.hold(target);
-    const channel = `${id}|${prop}`;
+    let id = this.hold(target);
+    const first = this.actors.get(id)!;
+    // a field of a plain object or of bind() goes by its own name, as in play()
+    const field = (first.el as Bound | null)?.bound?.has(name) || (first.source !== undefined && name in first.source);
+    if (!field && !Object.hasOwn(DEFAULTS, name) && !name.startsWith('--')) {
+      throw new Error(`quickTo: "${name}" is not a number property`);
+    }
+    const prop = (field ? `--${name}` : name) as Prop;
+    let channel = `${id}|${prop}`;
     const scope = this.scope;
     let goal = 0,
       speed = 0,
@@ -640,7 +669,13 @@ export class Noctide {
       } else write(v);
     };
     const set = ((value: number) => {
-      if (!Number.isFinite(value) || !this.actors.has(id)) return;
+      if (!Number.isFinite(value)) return;
+      // the element may come back after being released for leaving the page
+      if (!this.actors.has(id) && this.pruned.has(first) && (target as { isConnected?: boolean }).isConnected) {
+        id = this.hold(target);
+        channel = `${id}|${prop}`;
+      }
+      if (!this.actors.has(id)) return;
       this.mirrors.get(id)?.();
       this.track(id, scope);
       const old = this.owners.get(channel);
@@ -648,6 +683,8 @@ export class Noctide {
         this.owners.set(channel, owner);
         old?.lose(channel);
       }
+      const a = this.actors.get(id)!;
+      if (field && a.state[prop] === undefined) this.learn(a, prop);
       this.seed(id, prop);
       goal = value;
       if (this.reducedMotion) {
@@ -672,15 +709,35 @@ export class Noctide {
   context(setup: (context: Context) => void | (() => void)): Context {
     const scope: Scope = { stops: [], saved: new Map() };
     let reverted = false;
+    const undo = () => {
+      for (const stop of scope.stops.splice(0).reverse()) {
+        try {
+          stop();
+        } catch (err) {
+          this.onError(err, 'revert');
+        }
+      }
+      for (const [actor, saved] of scope.saved) this.putBack(actor, saved);
+      scope.saved.clear();
+    };
     const collect = (fn: () => void | (() => void)) => {
       const outer = this.scope;
       this.scope = scope;
       try {
         const cleanup = fn();
-        if (typeof cleanup === 'function') scope.stops.push(cleanup);
+        if (typeof cleanup === 'function') {
+          // runs once, from revert() or destroy()
+          const once = () => {
+            if (this.cleanups.delete(once)) cleanup();
+          };
+          this.cleanups.add(once);
+          scope.stops.push(once);
+        }
       } finally {
         this.scope = outer;
       }
+      // revert() was called while `fn` was still running
+      if (reverted) undo();
     };
     const context: Context = {
       add: (fn) => {
@@ -689,14 +746,7 @@ export class Noctide {
       revert: () => {
         if (reverted) return;
         reverted = true;
-        for (const stop of scope.stops.reverse()) {
-          try {
-            stop();
-          } catch (err) {
-            this.onError(err, 'revert');
-          }
-        }
-        for (const [actor, saved] of scope.saved) this.putBack(actor, saved);
+        undo();
       },
     };
     this.scope?.stops.push(context.revert);
@@ -745,6 +795,10 @@ export class Noctide {
   }
 
   private putBack(a: Actor, saved: Saved): void {
+    // a flip half way leaves a correction on the children and corners
+    if (a.warp) this.stretch(a, 1, 1);
+    a.warp = undefined;
+    a.counter = undefined;
     for (const key of a.fx.keys()) if (!saved.fx.has(key)) a.fx.delete(key);
     for (const name of new Set([...a.cache.keys(), ...a.original.keys()])) {
       const value = saved.css.get(name) ?? a.original.get(name);
@@ -766,13 +820,23 @@ export class Noctide {
       this.learn(a, `--${prop}`);
       return this.value(id, `--${prop}`);
     }
+    if (a && prop.startsWith('attr:')) {
+      const key = `--${prop}` as Prop;
+      if (a.state[key] === undefined) this.learn(a, key);
+      return this.value(id, key);
+    }
     const bound = (a?.el as Bound | null | undefined)?.bound;
     const p = bound?.has(prop)
       ? `--${prop}`
       : Object.hasOwn(DEFAULTS, prop) || prop.startsWith('--')
         ? prop
         : toKebab(prop);
-    this.seed(id, p);
+    // a variable such as `1rem` is a length: keep its unit for the next animation
+    const length =
+      p.startsWith('--') && a?.el && a.state[p as Prop] === undefined
+        ? /^-?(\d*\.)?\d+([a-z]+|%)$/i.test(readText(a.el, p)?.trim() ?? '')
+        : false;
+    this.seed(id, p, length ? { unit: undefined } : undefined);
     return this.value(id, p);
   }
 
@@ -929,6 +993,7 @@ export class Noctide {
     if (typeof ResizeObserver === 'function') {
       resizer = new ResizeObserver(sync);
       resizer.observe(el);
+      if (box) resizer.observe(box);
     }
     void run.finished.then(detach);
     this.scope?.stops.push(detach);
@@ -1000,6 +1065,11 @@ export class Noctide {
           Object.keys(state).map((p) => [p, (pending ? prev.rest[p] : undefined) ?? this.get(target, p)]),
         );
       };
+      // the box on screen also includes the uniform `scale`
+      const shown = (target: StyleTarget, now: Box) => {
+        const all = this.get(target, 'scale');
+        return { x: now.scaleX * all, y: now.scaleY * all };
+      };
       const moved: { el: Element; rest: Box }[] = [];
       const removed: ((typeof before)[number] & { parent: ParentNode; rest: Props })[] = [];
       const entered: { el: Element; rest: Props }[] = [];
@@ -1054,7 +1124,7 @@ export class Noctide {
           // measured before anything moves, in the new layout
           warps.push({
             el,
-            warp: measureWarp(el, b, { x: now.scaleX, y: now.scaleY }, { x: rest.scaleX, y: rest.scaleY }),
+            warp: measureWarp(el, b, shown(target, now), { x: rest.scaleX, y: rest.scaleY }),
           });
         }
         par.push({ actor: target, from, to, ...timing });
@@ -1123,8 +1193,8 @@ export class Noctide {
       this.render(k);
     }
     const style = a.el!.style as { setProperty(n: string, v: string): void; removeProperty(n: string): void };
-    for (const { name, px, inline } of radius ?? []) {
-      if (!still && sx && sy) style.setProperty(name, `${px / Math.abs(sx)}px ${px / Math.abs(sy)}px`);
+    for (const { name, x, y, inline } of radius ?? []) {
+      if (!still && sx && sy) style.setProperty(name, `${x / Math.abs(sx)}px ${y / Math.abs(sy)}px`);
       else if (inline) style.setProperty(name, inline);
       else style.removeProperty(name);
     }
@@ -1306,6 +1376,12 @@ export class Noctide {
           if (a?.source || (fresh && !isStyled(fresh))) return EVERY;
           return (a?.el as Bound | null | undefined)?.bound;
         },
+        hasUnit: (id, prop) => {
+          const a = this.actors.get(id);
+          if (a?.state[prop as Prop] !== undefined) return !!a.units[prop];
+          const el = a?.el ?? (lookup(id) as StyleTarget | undefined);
+          return !!el && /^-?(\d*\.)?\d+([a-z]+|%)$/i.test(readText(el, prop) ?? '');
+        },
         measure: (id, prop) => this.measure(this.actors.get(id)?.el ?? (lookup(id) as StyleTarget), prop),
         units: (id, axis) =>
           Object.keys(this.actors.get(id)?.state ?? {}).flatMap((k) =>
@@ -1324,6 +1400,9 @@ export class Noctide {
       const a = this.actors.get(item.actor);
       const prop = item.prop.split('~')[0]!;
       if (!a || !prop.startsWith('--') || !(a.source || prop.startsWith(ATTR))) continue;
+      // a field that does not exist yet starts at `from`
+      const values = a.source as Record<string, unknown> | undefined;
+      if (values && item.from !== undefined) values[prop.slice(2)] ??= item.from;
       if (!learned.has(`${item.actor}|${prop}`)) this.learn(a, prop);
       learned.add(`${item.actor}|${prop}`);
     }
@@ -1372,7 +1451,11 @@ export class Noctide {
     // Newest animation wins, per property.
     for (const c of run.channels) {
       // additive channels are unique and replace nothing
-      if (c.includes('|+')) continue;
+      if (c.includes('|+')) {
+        // a browser animation would cover what is added inline
+        this.mirrors.get(c.slice(0, c.indexOf('|')))?.();
+        continue;
+      }
       const old = this.owners.get(c);
       this.owners.set(c, run);
       old?.lose(c);
@@ -1440,7 +1523,8 @@ export class Noctide {
     const ids = [...new Set(steps.map((s) => s.actor))];
     const shown = ids.map((id) => this.actors.get(id)!);
     const ok = steps.every((s) => Object.hasOwn(DEFAULTS, s.prop) || isOffset(s.prop));
-    if (!ok || shown.some((a) => !a.el || a.source || a.fx.size || !('animate' in a.el))) return undefined;
+    if (!ok || shown.some((a) => !a.el || a.source || a.fx.size || a.added.size || !('animate' in a.el)))
+      return undefined;
     const names = new Set(steps.map((s) => `${s.actor}|${cssName(s.prop)}`));
     const frames = Math.min(600, Math.ceil(run.duration / (1000 / 60)));
     const keys = ids.map(() => [] as Record<string, string | number>[]);
@@ -1531,9 +1615,12 @@ export class Noctide {
   snapshot(): Snapshot {
     const actors: Record<string, Props> = {};
     const units: Record<string, Record<string, string>> = {};
+    const auto = new Map<string, Set<string>>();
     const fx = new Map<string, Snapshot['fx'][number]>();
     for (const [id, a] of this.actors) {
       if (a.anon) continue;
+      const sizes = [...(a.auto ?? [])].filter((p) => a.state[p as Prop] === undefined);
+      auto.set(id, new Set(sizes));
       actors[id] = Object.fromEntries(Object.entries(a.state).filter(([k, v]) => v !== 0 || !isOffset(k)));
       if (Object.keys(a.units).length) units[id] = { ...a.units };
       for (const f of a.fx.values()) {
@@ -1544,9 +1631,16 @@ export class Noctide {
     for (const r of this.runs) {
       if (!(r instanceof Playback)) continue;
       r.settle(
-        (id, prop, v, unit) => {
+        (id, prop, v, unit, toAuto) => {
           const s = actors[id];
           if (!s) return;
+          if (toAuto) {
+            auto.get(id)!.add(prop);
+            delete s[prop];
+            delete units[id]?.[prop];
+            return;
+          }
+          auto.get(id)!.delete(prop);
           s[prop] = v;
           if (unit !== undefined) (units[id] ??= {})[prop] = unit;
         },
@@ -1558,7 +1652,14 @@ export class Noctide {
         },
       );
     }
-    return { v: 1, actors, fx: [...fx.values()], ...(Object.keys(units).length ? { units } : {}) };
+    const sizes = Object.fromEntries([...auto].filter(([, set]) => set.size).map(([id, set]) => [id, [...set]]));
+    return {
+      v: 1,
+      actors,
+      fx: [...fx.values()],
+      ...(Object.keys(units).length ? { units } : {}),
+      ...(Object.keys(sizes).length ? { auto: sizes } : {}),
+    };
   }
 
   /** Register actors before calling. */
@@ -1574,8 +1675,13 @@ export class Noctide {
       a.seeded.clear();
       a.units = { ...(a.el as Bound | null)?.shapes, ...snap.units?.[id] };
       a.state = { ...a.initial, ...snap.actors[id] };
-      if (a.el) for (const key of a.cache.keys()) put(a.el, key, null);
+      if (a.el) for (const key of a.cache.keys()) put(a.el, key, a.original.get(key) || null);
       a.cache.clear();
+      a.auto = new Set(snap.auto?.[id]);
+      for (const prop of a.auto) {
+        delete a.state[prop as Prop];
+        a.el?.style.setProperty(prop, 'auto');
+      }
       this.dirty.add(a);
     }
     for (const f of snap.fx) {
@@ -1600,6 +1706,14 @@ export class Noctide {
 
   destroy(): void {
     for (const stop of [...this.scopes]) stop();
+    // other contexts keep their styles, but their listeners and timers must go
+    for (const cleanup of [...this.cleanups].reverse()) {
+      try {
+        cleanup();
+      } catch (err) {
+        this.onError(err, 'destroy');
+      }
+    }
     this.loops.clear();
     for (const stop of [...this.drags.values()]) stop();
     for (const stop of [...this.gestures]) stop();
@@ -1812,10 +1926,12 @@ export class Noctide {
       this.last = now;
       this.update(dt);
       const alive =
-        this.busy ||
+        [...this.runs].some((r) => !(r instanceof Playback && (r.held || r.paused))) ||
         this.loops.size > 0 ||
         [...this.actors.values()].some(
-          (a) => a.fx.size > 0 && (a.el as { isConnected?: boolean } | null)?.isConnected !== false,
+          (a) =>
+            [...a.fx.values()].some((f) => this.speed[f.layer] > 0) &&
+            (a.el as { isConnected?: boolean } | null)?.isConnected !== false,
         );
       this.frame = alive ? requestAnimationFrame(tick) : 0;
     };

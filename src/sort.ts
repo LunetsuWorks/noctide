@@ -19,9 +19,12 @@ export function sortable(noctide: Noctide, list: HTMLElement, opts: SortOptions 
   const items = () => Array.from(list.children) as HTMLElement[];
   const stops = items().map((item) => {
     let from = 0;
+    /** The item just swapped with: items of other sizes would swap back right away. */
+    let last: HTMLElement | undefined;
     const stop = noctide.drag(item, {
       onStart: () => {
         from = items().indexOf(item);
+        last = undefined;
         item.style.setProperty('z-index', '1');
         opts.onStart?.(item);
       },
@@ -39,7 +42,10 @@ export function sortable(noctide: Noctide, list: HTMLElement, opts: SortOptions 
             cy > o.offsetTop &&
             cy < o.offsetTop + o.offsetHeight,
         );
-        if (over < 0) return;
+        const target = all[over];
+        if (target === last) return;
+        last = target;
+        if (!target) return;
         // the others move around the dragged one, which keeps its pointer capture
         noctide.flip(
           all.filter((o) => o !== item),

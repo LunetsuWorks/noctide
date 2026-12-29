@@ -46,10 +46,13 @@ function listen(target: EventTarget, listeners: Record<string, (e: never) => voi
 export function attachHover(el: Element, start: HoverStart, guard: Guard): () => void {
   let end: void | ((event: PointerEvent) => void);
   let inside = false;
-  return listen(el, {
+  let entered: PointerEvent;
+  const off = listen(el, {
     pointerenter: (e: PointerEvent) => {
       if (inside || e.pointerType === 'touch') return;
       inside = true;
+      end = undefined;
+      entered = e;
       guard(() => (end = start(e)));
     },
     pointerleave: (e: PointerEvent) => {
@@ -58,6 +61,13 @@ export function attachHover(el: Element, start: HoverStart, guard: Guard): () =>
       guard(() => end?.(e));
     },
   });
+  return () => {
+    off();
+    if (!inside) return;
+    // detached in the middle: the exit still runs, with the event that entered
+    inside = false;
+    guard(() => end?.(entered));
+  };
 }
 
 /** Pointer, Enter or space. A touch that turns into a scroll ends with `false`. */
@@ -85,7 +95,9 @@ export function attachPress(el: Element, start: PressStart, guard: Guard): () =>
       if (release || down.button !== 0) return;
       const own = (e: PointerEvent) => e.pointerId === down.pointerId;
       begin(down, el.ownerDocument ?? el, (end) => {
-        const up = (e: PointerEvent) => own(e) && end(el.contains(e.target as Node));
+        // inside a shadow root the document only sees the host as the target
+        const over = (e: PointerEvent) => e.composedPath?.().includes(el) ?? el.contains(e.target as Node);
+        const up = (e: PointerEvent) => own(e) && end(over(e));
         const cancel = (e: PointerEvent) => own(e) && end(false);
         return { pointerup: up, pointercancel: cancel } as unknown as Record<string, never>;
       });
@@ -114,8 +126,20 @@ export interface PinchHost {
 }
 
 /** One finger moves, two fingers also scale and turn around the point between them. */
+/** The centre of the element seen from its `transform-origin`, in layout px. */
+function fromOrigin(el: HTMLElement): { x: number; y: number } {
+  if (typeof getComputedStyle !== 'function' || el.nodeType !== 1 || el.offsetWidth === undefined)
+    return { x: 0, y: 0 };
+  const [x, y] = getComputedStyle(el).transformOrigin.split(' ').map(parseFloat);
+  return Number.isFinite(x) && Number.isFinite(y)
+    ? { x: el.offsetWidth / 2 - x!, y: el.offsetHeight / 2 - y! }
+    : { x: 0, y: 0 };
+}
+
 export function attachPinch(el: HTMLElement, host: PinchHost, opts: PinchOptions, guard: Guard): () => void {
   const [low, high] = opts.scale ?? [0, Infinity];
+  if (typeof opts.inertia === 'number' && !(opts.inertia >= 0))
+    throw new RangeError('pinch: inertia must be 0 or more');
   const fingers = new Map<number, { x: number; y: number }>();
   let state: PinchState | undefined;
   let home = { x: 0, y: 0 };
@@ -150,7 +174,13 @@ export function attachPinch(el: HTMLElement, host: PinchHost, opts: PinchOptions
       free = now.scale;
       // the centre of the element before it is moved
       const r = el.getBoundingClientRect();
-      home = { x: r.left + r.width / 2 - now.x, y: r.top + r.height / 2 - now.y };
+      // scaling and turning happen around `transform-origin`, which may not be the centre
+      const off = fromOrigin(el);
+      const turn = (now.rotate * Math.PI) / 180;
+      home = {
+        x: r.left + r.width / 2 - now.x - now.scale * (off.x * Math.cos(turn) - off.y * Math.sin(turn)),
+        y: r.top + r.height / 2 - now.y - now.scale * (off.x * Math.sin(turn) + off.y * Math.cos(turn)),
+      };
       notify(opts.onStart);
     }
     last = measure(e.timeStamp);
@@ -162,7 +192,8 @@ export function attachPinch(el: HTMLElement, host: PinchHost, opts: PinchOptions
     const next = measure(e.timeStamp);
     let k = 1,
       turn = 0;
-    if (fingers.size === 2 && last.distance) {
+    // fingers on the same spot would leave a scale of 0 that nothing can grow back
+    if (fingers.size === 2 && last.distance && next.distance) {
       free *= next.distance / last.distance;
       const scale = Math.max(low, Math.min(free, high));
       k = state.scale ? scale / state.scale : 1;

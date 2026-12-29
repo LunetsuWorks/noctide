@@ -34,7 +34,8 @@ export function splitText(el: HTMLElement): Split {
   const visit = (node: Node) => {
     for (const child of Array.from(node.childNodes)) {
       if (child.nodeType === 3) texts.push(child as Text);
-      else visit(child);
+      // HTML spans would break the text of an inline drawing
+      else if (child.nodeName?.toLowerCase() !== 'svg') visit(child);
     }
   };
   visit(el);
@@ -65,14 +66,19 @@ export function splitText(el: HTMLElement): Split {
     chars,
     lines() {
       const lines: HTMLElement[][] = [];
-      let top = NaN;
+      const rtl = typeof getComputedStyle === 'function' && getComputedStyle(el).direction === 'rtl';
+      let prev: HTMLElement | undefined;
       for (const word of words) {
-        // offsetTop ignores transforms, so words that are still animating stay on their line
-        if (!(Math.abs(word.offsetTop - top) < Math.max(1, word.offsetHeight / 2))) {
-          top = word.offsetTop;
-          lines.push([]);
-        }
+        // offset positions ignore transforms, so words that are still animating stay on their line
+        const wrapped =
+          !prev ||
+          (prev.offsetHeight > 0 && word.offsetTop >= prev.offsetTop + prev.offsetHeight) ||
+          (rtl
+            ? word.offsetLeft + word.offsetWidth > prev.offsetLeft + prev.offsetWidth / 2
+            : word.offsetLeft < prev.offsetLeft + prev.offsetWidth / 2);
+        if (wrapped) lines.push([]);
         lines[lines.length - 1]!.push(word);
+        prev = word;
       }
       return lines;
     },

@@ -1,7 +1,8 @@
 /** One browser animation, driven by the position of a playback. */
 export function mirror(el: Element, frames: Record<string, string | number>[], duration: number) {
   const animation = el.animate(frames as Keyframe[], { duration, fill: 'both' });
-  let speed = 1;
+  let speed = 1,
+    last = 0;
   return {
     time: () => (speed ? (animation.currentTime as number | null) : null),
     sync(position: number, rate: number) {
@@ -9,7 +10,11 @@ export function mirror(el: Element, frames: Record<string, string | number>[], d
       if (!rate) animation.pause();
       // setting the time of a moving animation on every call would make it stutter
       const now = animation.currentTime as number | null;
-      if (!rate || rate !== speed || now === null || Math.abs(now - position) > 40) animation.currentTime = position;
+      // a jump against the direction of play is a seek, however small
+      const jumped = (position - last) * rate < 0;
+      last = position;
+      if (!rate || rate !== speed || jumped || now === null || Math.abs(now - position) > 40)
+        animation.currentTime = position;
       speed = rate;
       if (rate) {
         animation.playbackRate = rate;

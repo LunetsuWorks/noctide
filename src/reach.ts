@@ -207,6 +207,9 @@ export function pivot(target: HTMLElement | SVGElement, point: Point, space?: El
     target.style.transformOrigin = `${point.x}px ${point.y}px`;
     return;
   }
+  if ('ownerSVGElement' in target) {
+    throw new TypeError('pivot: the outer <svg> is not supported; use an element inside it or an HTML wrapper');
+  }
   const el = target as HTMLElement;
   const stop = space === undefined ? el.offsetParent : space;
   let x = point.x;
@@ -227,10 +230,13 @@ export function pose(
   anim: Animation = {},
 ): Cue {
   if (actors.length !== turns.length) throw new RangeError('pose: one angle per element is needed');
+  // callbacks go on the first element only, so they run once
+  const { onStart, onUpdate, onComplete, ...shared } = anim;
   return {
     par: actors.map((actor, i) => {
       const turn = turns[i]!;
-      return { ...anim, actor, to: typeof turn === 'number' ? { rotate: turn } : turn };
+      const own = i ? shared : anim;
+      return { ...own, actor, to: typeof turn === 'number' ? { rotate: turn } : turn };
     }),
   } as Cue;
 }
@@ -260,6 +266,7 @@ export function pointsFrom(markers: readonly Element[], space: Element): Point[]
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
   };
   const svg = (space as SVGGraphicsElement).getScreenCTM?.();
+  if (svg === null) throw new Error('pointsFrom: the <svg> is not rendered (is it hidden?)');
   if (svg) return markers.map((m) => toLocal(centre(m), svg));
   // three probes give the whole 2D transform: rotation, skew and scale, from every ancestor
   const el = space as HTMLElement;

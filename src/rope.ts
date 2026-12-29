@@ -37,6 +37,7 @@ export function rope(start: readonly Point[], options: RopeOptions = {}): Rope {
   if (!lengths.every((l) => l > 0)) {
     throw new RangeError('rope: every segment needs a length; pass `length` when points overlap');
   }
+  if (!(damping >= 0)) throw new RangeError('rope: damping must be 0 or more');
   const keep = Math.pow(damping, STEP / 1000);
   const fall = gravity * (STEP / 1000) ** 2;
   let pending = 0;
@@ -95,7 +96,7 @@ export function rope(start: readonly Point[], options: RopeOptions = {}): Rope {
     points,
     step(ms) {
       // fixed steps give the same result at any frame rate; a long pause is not replayed
-      pending += Math.min(Math.max(ms, 0), 100);
+      pending += Math.min(Math.max(ms, 0) || 0, 100);
       while (pending >= STEP - 1e-9) {
         tick();
         pending -= STEP;

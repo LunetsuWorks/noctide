@@ -17,6 +17,7 @@ export function bind(noctide: Noctide, id: string, target: object, names: readon
     const number = typeof raw === 'string' && !raw.trim() ? NaN : Number(raw);
     if (Number.isFinite(number)) {
       initial[`--${name}`] = number;
+      if (typeof raw === 'string' && !element) text.add(name);
       continue;
     }
     const shape = typeof raw === 'string' ? toShape(raw) : null;
@@ -32,6 +33,11 @@ export function bind(noctide: Noctide, id: string, target: object, names: readon
       if (!property.startsWith('--') || !names.includes(name)) return;
       if (element) element.setAttribute(name, value);
       else values[name] = text.has(name) ? value : Number(value);
+    },
+    getPropertyValue(property: string): string {
+      const name = property.slice(2);
+      if (!property.startsWith('--') || !names.includes(name)) return '';
+      return String(element ? (element.getAttribute(name) ?? 0) : values[name]);
     },
     removeProperty() {},
   };

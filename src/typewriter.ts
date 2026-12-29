@@ -35,13 +35,19 @@ export class Typewriter extends Run {
     private readonly reveal: (index: number) => void,
     private readonly opts: TypeOptions,
     onEnd: (r: Run) => void,
+    private readonly instant = false,
   ) {
     super(opts.layer ?? 'ui', onEnd);
+    if (opts.speed !== undefined && !(opts.speed > 0)) throw new RangeError('typewrite: speed must be above 0');
     this.chars = graphemes(text);
   }
 
   update(dt: number): void {
     if (this.reason) return;
+    if (this.instant) {
+      while (this.index < this.chars.length) this.reveal(this.index++);
+      return this.end('completed');
+    }
     const step = 1000 / (this.opts.speed ?? 45);
     this.budget += dt;
     while (this.index < this.chars.length) {
@@ -49,9 +55,10 @@ export class Typewriter extends Run {
       const cost = step + (prev ? ((this.opts.pauses ?? PAUSES)[prev] ?? 0) : 0);
       if (this.budget < cost) return;
       this.budget -= cost;
-      this.reveal(this.index);
-      this.opts.onChar?.(this.chars[this.index]!, this.index);
-      this.index++;
+      const index = this.index++;
+      this.reveal(index);
+      // counted first, so a skip() in here does not reveal it again
+      this.opts.onChar?.(this.chars[index]!, index);
       if (this.reason) return;
     }
     this.end('completed');
@@ -120,7 +127,7 @@ export function typewrite(
 ): Typewriter {
   const marked = parseMarkup(text);
   const reveal = typeof box === 'function' ? box : mountText(box, marked.text, noctide.reducedMotion ? [] : marked.fx);
-  const run = noctide.adopt(box, (onEnd) => new Typewriter(marked.text, reveal, opts, onEnd));
+  const run = noctide.adopt(box, (onEnd) => new Typewriter(marked.text, reveal, opts, onEnd, noctide.reducedMotion));
   if (typeof box !== 'function') {
     noctide.follow(box, () => {
       if (box.isConnected === false) return false;

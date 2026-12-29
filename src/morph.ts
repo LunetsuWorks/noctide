@@ -52,7 +52,7 @@ export function morph(from: Measurable, to: Measurable, opts: MorphOptions = {})
   if (!Number.isInteger(points) || points < 3) throw new Error('morph: at least 3 points are needed');
   const a = sample(from, points, closed);
   const b = match(a, sample(to, points, closed), closed);
-  const n = (v: number) => String(Math.round(v * 100) / 100);
+  const n = (v: number) => String(Math.round(v * 10000) / 10000);
   const draw = (list: Point[]) => `M${list.map((p) => `${n(p.x)} ${n(p.y)}`).join('L')}${closed ? 'Z' : ''}`;
   return [draw(a), draw(b)];
 }

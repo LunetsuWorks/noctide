@@ -21,6 +21,10 @@ function spread(count: number, { each = 80, from = 'start', columns }: StaggerOp
     }
     return all.map((place) => place * each);
   }
+  if (columns !== undefined && !(columns >= 1)) throw new RangeError('stagger: columns must be 1 or more');
+  if (typeof from === 'number' && count && !(from >= 0 && from < count)) {
+    throw new RangeError(`stagger: from ${from} is not one of the ${count} targets`);
+  }
   const width = columns ?? count;
   const at = (i: number) => [i % width, Math.floor(i / width)] as const;
   const [right, bottom] = [Math.min(width, count) - 1, Math.ceil(count / width) - 1];
@@ -45,7 +49,11 @@ export function stagger(
   animation: Animation,
   each: number | ((index: number) => number) | StaggerOptions = 80,
 ): Cue {
-  const list: Target[] = Array.from((isSelector(targets) && select(targets)) || targets);
+  // without a document a selector matches nothing, instead of being split into characters
+  const list: Target[] = isSelector(targets) ? (select(targets) ?? []) : Array.from(targets);
+  if (!list.length && isSelector(targets) && typeof document !== 'undefined') {
+    throw new Error(`stagger: nothing matches "${targets}"`);
+  }
   const delays =
     typeof each === 'object'
       ? spread(list.length, each)

@@ -169,6 +169,8 @@ noctide.play({
 
 `repeat` and `yoyo` work on `seq` and `par` too. Every cue accepts `onStart`, `onUpdate` and `onComplete`. `onStart`, `onComplete` and `call` don't run with `reverse()`. In a `yoyo` group they run again on the way back, in reverse order.
 
+The way back of a `yoyo` group is a rewind of the whole group: springs inside it play backwards, and the `onComplete` of a step runs where the step begins again, before its `onStart`. A spring with its own `yoyo` settles forward in both directions.
+
 To run code on every frame, paused together with the animations:
 
 ```ts
@@ -230,7 +232,7 @@ noctide.flip(list.children, () => item.remove(), { enter: true, leave: true });
 
 While an element is scaled, its child elements and rounded corners are kept from stretching. Text placed directly in the element still stretches, so wrap it in a tag. `correct: false` turns this off.
 
-The change passed to `flip` can be asynchronous. `flip` then returns a promise of the animation, so update the DOM right before your promise resolves. In React, use `flushSync`.
+The change passed to `flip` can be asynchronous. `flip` then returns a promise of the animation, so update the DOM right before your promise resolves. In React, use `flushSync`. While it waits, the correction that keeps children from stretching is off.
 
 ```ts
 await noctide.flip(
@@ -287,6 +289,8 @@ const followX = noctide.quickTo(dot, 'x', { spring: { duration: 250 } });
 addEventListener('pointermove', (e) => followX(e.clientX));
 followX.stop();
 ```
+
+It also takes the fields of a plain object or of a `bind()` actor by their names.
 
 ## Hover, press and pinch
 
@@ -484,6 +488,8 @@ const unpin = pin(panel, { top: 0, distance: 600, onProgress: (p) => (bar.style.
 
 It wraps the element to keep its place, so selectors such as `.parent > .panel` stop matching. No ancestor may have `transform` or `filter`.
 
+Inside a container that scrolls on its own, the element stays at `top` of that container and `distance` counts its scroll. A `signal` in the options removes the pin when aborted.
+
 ### Path
 
 `motionPath` returns a cue that moves an element along an SVG path. `rotate: true` makes it face the way it goes.
@@ -517,7 +523,7 @@ The result is made of straight segments; raise `points` for more detail. Holes a
 - **Save and restore:** `noctide.snapshot()` and `noctide.restore()`, for named actors (`noctide.actor()`)
 - **Reduced motion:** follows `prefers-reduced-motion`
 
-Call `noctide.destroy()` when you no longer need the instance.
+Call `noctide.destroy()` when you no longer need the instance. It also runs the cleanups returned by `context()`, without restoring the styles of those contexts.
 
 ## Browser support
 

@@ -53,6 +53,8 @@ export type Ease =
   keyof typeof EASES | readonly [number, number, number, number] | { steps: number } | ((t: number) => number);
 
 export function resolveEase(e: Ease = 'outCubic'): (t: number) => number {
+  // `null`, as from JSON data, means the default, as leaving it out does
+  if ((e as unknown) === null) e = 'outCubic';
   if (typeof e === 'function') return e;
   if (typeof e === 'object' && 'steps' in e) {
     const { steps } = e;
@@ -65,6 +67,7 @@ export function resolveEase(e: Ease = 'outCubic'): (t: number) => number {
     return fn;
   }
   const [x1, y1, x2, y2] = e;
+  if (!e.every(Number.isFinite)) throw new Error('cubic-bezier: every value must be a number');
   if (x1 < 0 || x1 > 1 || x2 < 0 || x2 > 1) throw new Error('cubic-bezier: x must be within [0,1]');
   const bez = (a: number, b: number, s: number) => 3 * a * s * (1 - s) ** 2 + 3 * b * s * s * (1 - s) + s ** 3;
   return (t) => {

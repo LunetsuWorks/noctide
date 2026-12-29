@@ -9,7 +9,7 @@ export interface Warp {
   /** Half of the layout size. */
   half: { x: number; y: number };
   /** Corner radii in px, and the inline value they had. */
-  radius?: { name: string; px: number; inline: string }[];
+  radius?: { name: string; x: number; y: number; inline: string }[];
 }
 
 export interface Counter {
@@ -40,8 +40,13 @@ export function measureWarp(el: Element, box: DOMRect, scale: { x: number; y: nu
     const style = getComputedStyle(el);
     for (const name of CORNERS) {
       const value = style.getPropertyValue(name);
-      const px = /^[\d.]+px$/.test(value) ? parseFloat(value) : 0;
-      if (px) radius.push({ name, px, inline: (el as HTMLElement).style.getPropertyValue(name) });
+      // one or two values, in px or in % of the size
+      const parts = value.split(' ');
+      if (!parts.every((p) => /^[\d.]+(px|%)$/.test(p))) continue;
+      const read = (p: string, size: number) => (p.endsWith('%') ? (parseFloat(p) / 100) * size : parseFloat(p));
+      const x = read(parts[0]!, width);
+      const y = read(parts[1] ?? parts[0]!, height);
+      if (x || y) radius.push({ name, x, y, inline: (el as HTMLElement).style.getPropertyValue(name) });
     }
   }
   return { rest, kids, half: { x: width / 2, y: height / 2 }, ...(radius.length && { radius }) };

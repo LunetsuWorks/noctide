@@ -10,8 +10,8 @@ export interface Shape {
 const COLOR = /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|oklab|oklch|lab|lch|color)\([^()]*\)|\btransparent\b/gi;
 const NUMBER = /(-?(?:\d*\.)?\d+(?:e[+-]?\d+)?)([a-z%]*)/gi;
 
-// a value that is a single word may be a named color
-const NAME = /^(?!currentcolor$)[a-z]+$/i;
+// any word standing alone may be a named color, as in '0 0 10px red'
+const NAME = /(?<![\w#.-])(?!currentcolor\b)[a-z]+(?![\w(.-])/gi;
 const rgba = (color: string, probe: boolean) => {
   const c = parseColor(color, probe);
   return c ? `rgba(${c.join(', ')})` : color;
