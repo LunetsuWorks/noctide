@@ -401,7 +401,7 @@ export function compile(cue: Cue, cat: Catalog, pxOnly = false): Plan {
         values = values.map((v) => (v === 'auto' ? size : v));
       }
       const direct = name.startsWith('--') && (name.startsWith('--attr:') || !!bound?.has(name.slice(2)));
-      // '+=10' on a variable such as `1rem` keeps its unit
+      // '+=10' on a variable such as 1rem keeps its unit
       const plain =
         !(relative && name.startsWith('--') && !direct && cat.hasUnit(id, name)) &&
         [...values, from].every(

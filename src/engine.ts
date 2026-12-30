@@ -765,7 +765,7 @@ export class Noctide {
       } finally {
         this.scope = outer;
       }
-      // revert() was called while `fn` was still running
+      // revert() was called while fn was still running
       if (reverted) undo();
     };
     const context: Context = {
@@ -860,7 +860,7 @@ export class Noctide {
       : Object.hasOwn(DEFAULTS, prop) || prop.startsWith('--')
         ? prop
         : toKebab(prop);
-    // a variable such as `1rem` is a length: keep its unit for the next animation
+    // a variable such as 1rem is a length: keep its unit for the next animation
     const length =
       p.startsWith('--') && a?.el && a.state[p as Prop] === undefined
         ? /^-?(\d*\.)?\d+([a-z]+|%)$/i.test(readText(a.el, p)?.trim() ?? '')
@@ -1000,7 +1000,7 @@ export class Noctide {
       let p: number;
       let length = range === 'cover' ? view + height : Math.abs(height - view);
       if (start && end) {
-        // px still to scroll before the point of `el` meets the point of the viewport
+        // px still to scroll before the point of el meets the point of the viewport
         const left = ([own, port]: [number, number]) => top + own * height - port * view;
         length = (end[0] - start[0]) * height - (end[1] - start[1]) * view;
         // an end that comes before the start makes a single switch
@@ -1099,7 +1099,7 @@ export class Noctide {
           Object.keys(state).map((p) => [p, (pending ? prev.rest[p] : undefined) ?? this.get(target, p)]),
         );
       };
-      // the box on screen also includes the uniform `scale`
+      // the box on screen also includes the uniform scale
       const shown = (target: StyleTarget, now: Box) => {
         const all = this.get(target, 'scale');
         return { x: now.scaleX * all, y: now.scaleY * all };
@@ -1288,7 +1288,7 @@ export class Noctide {
           ([prop, v]) =>
             Number.isFinite(v) &&
             this.owners.get(`${id}|${prop}`) === last &&
-            // a `%` or unit part set meanwhile has to be cleared by a full animation
+            // a % or unit part set meanwhile has to be cleared by a full animation
             !Object.entries(a.state).some(([k, n]) => n && (k === `${prop}%` || k.startsWith(`${prop}:`))),
         );
       if (!held) {
@@ -1476,7 +1476,7 @@ export class Noctide {
       const a = this.actors.get(item.actor);
       const prop = item.prop.split('~')[0]!;
       if (!a || !prop.startsWith('--') || !(a.source || prop.startsWith(ATTR))) continue;
-      // a field that does not exist yet starts at `from`
+      // a field that does not exist yet starts at from
       const values = a.source as Record<string, unknown> | undefined;
       if (values && item.from !== undefined && !/[#~]/.test(item.prop)) values[prop.slice(2)] ??= item.from;
       if (!learned.has(`${item.actor}|${prop}`)) this.learn(a, prop);
@@ -1959,7 +1959,7 @@ export class Noctide {
     for (const p of ['brightness', 'contrast', 'saturate', 'grayscale', 'sepia'] as const) {
       if (has(p)) filters.push(`${p}(${n(Math.max(0, s[p]!))})`);
     }
-    // even blur(0px) traps `position: fixed` children, while `none` also keeps a CSS blur away
+    // even blur(0px) traps position: fixed children, while none also keeps a CSS blur away
     const clear = filters.length === 1 && filters[0] === 'blur(0px)';
     if (filters.length) set('filter', clear ? 'none' : filters.join(' '));
     const colors = new Map<string, number[]>();

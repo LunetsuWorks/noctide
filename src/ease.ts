@@ -53,7 +53,7 @@ export type Ease =
   keyof typeof EASES | readonly [number, number, number, number] | { steps: number } | ((t: number) => number);
 
 export function resolveEase(e: Ease = 'outCubic'): (t: number) => number {
-  // `null`, as from JSON data, means the default, as leaving it out does
+  // null, as from JSON data, means the default, as leaving it out does
   if ((e as unknown) === null) e = 'outCubic';
   if (typeof e === 'function') return e;
   if (typeof e === 'object' && 'steps' in e) {

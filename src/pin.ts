@@ -59,14 +59,14 @@ export function pin(element: HTMLElement, options: PinOptions): () => void {
     const rect = box.getBoundingClientRect();
     let line = top;
     if (scroller) {
-      // `sticky` counts from inside the border and the padding of the container
+      // sticky counts from inside the border and the padding of the container
       const edge = scroller.getBoundingClientRect().top + scroller.clientTop;
       line += edge + (parseFloat(getComputedStyle(scroller).paddingTop) || 0);
     }
     const passed = line - (rect.top + y);
     const next = passed <= 0 ? 'before' : passed < distance ? 'pinned' : 'after';
     if (scroller) {
-      // the taller box gives `sticky` its room, and the browser keeps it steady while scrolling
+      // the taller box gives sticky its room, and the browser keeps it steady while scrolling
       if (!state) set({ position: 'sticky', top: `${top}px` });
       state = next;
     } else if (next !== state || next === 'pinned') {

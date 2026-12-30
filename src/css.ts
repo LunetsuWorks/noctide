@@ -284,7 +284,7 @@ export function readColorCss(el: StyleTarget, name: string): number[] | null | u
 function pxPer(el: StyleTarget, name: string, unit: string, inline: string | undefined): number | null {
   if (unit === 'px') return 1;
   const style = el.style as StyleTarget['style'] & { getPropertyValue?: (n: string) => string };
-  // `max-width: 50%` stays a percentage when computed, so a size is measured on `width` or `height`
+  // max-width: 50% stays a percentage when computed, so a size is measured on width or height
   const probe = name.replace(/^(min|max)-(?=width$|height$)/, '');
   // whatever would hold the probed value back is lifted while measuring
   const lifted: [string, string][] = [['transition-property', 'none']];

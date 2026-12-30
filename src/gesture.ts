@@ -174,7 +174,7 @@ export function attachPinch(el: HTMLElement, host: PinchHost, opts: PinchOptions
       free = now.scale;
       // the centre of the element before it is moved
       const r = el.getBoundingClientRect();
-      // scaling and turning happen around `transform-origin`, which may not be the centre
+      // scaling and turning happen around transform-origin, which may not be the centre
       const off = fromOrigin(el);
       const turn = (now.rotate * Math.PI) / 180;
       home = {

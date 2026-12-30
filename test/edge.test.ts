@@ -90,7 +90,7 @@ ok((stagger('.card', { to: { x: 1 } }) as { par: unknown[] }).par.length === 0, 
   }
   ok(threw && m.speed.scene === 1, 'invalid layer speed');
 }
-// skip() hands an `auto` size back to the layout
+// skip() hands an auto size back to the layout
 {
   const m = make();
   const el = page({ height: '0px' });
@@ -120,7 +120,7 @@ ok((stagger('.card', { to: { x: 1 } }) as { par: unknown[] }).par.length === 0, 
   m.restore(save);
   ok(el.css.opacity === '0.5', 'inline value kept');
 }
-// a save made on the way to `auto` restores `auto`
+// a save made on the way to auto restores auto
 {
   const m = make();
   const el = page({ height: '0px' });
