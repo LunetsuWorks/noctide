@@ -243,16 +243,24 @@ export function pose(
 
 /**
  * The result of `reach` for two sibling elements instead of nested ones. Returns keyframes from
- * the rest pose, so the second element stays attached while it moves. Use `ease: 'linear'`
+ * the rest pose, or from `from` (the `reach` result the parts are in), so the second element stays
+ * attached while it moves. Use `ease: 'linear'`
  * or an ease without overshoot.
  */
-export function flat({ root, joint }: Limb, turn: Reach, steps = 16) {
+export function flat(
+  { root, joint }: Limb,
+  turn: Reach,
+  steps = 16,
+  from: Pick<Reach, 'root' | 'joint'> = { root: 0, joint: 0 },
+) {
   const at = Array.from({ length: steps }, (_, i) => (i + 1) / steps);
-  const moved = at.map((t) => spin(joint, root, turn.root * t));
+  const first = at.map((t) => from.root + (turn.root - from.root) * t);
+  const second = at.map((t) => from.joint + (turn.joint - from.joint) * t);
+  const moved = first.map((angle) => spin(joint, root, angle));
   return [
-    { rotate: at.map((t) => turn.root * t), x: at.map(() => 0), y: at.map(() => 0) },
+    { rotate: first, x: at.map(() => 0), y: at.map(() => 0) },
     {
-      rotate: at.map((t) => (turn.root + turn.joint) * t),
+      rotate: first.map((angle, i) => angle + second[i]!),
       x: moved.map((p) => p.x - joint.x),
       y: moved.map((p) => p.y - joint.y),
     },

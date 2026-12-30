@@ -1,5 +1,15 @@
 import { isSelector, listTargets, select } from './values.js';
-import { colorString, convertUnit, cssName, isOffset, readColorCss, readCss, readLenCss, toKebab } from './css.js';
+import {
+  colorString,
+  convertUnit,
+  cssName,
+  isOffset,
+  readColorCss,
+  readCss,
+  readLenCss,
+  toKebab,
+  presentation,
+} from './css.js';
 import { mirror, mirrorScroll } from './native.js';
 import { attachHover, attachPinch, attachPress } from './gesture.js';
 import type { GestureOptions, HoverStart, PinchOptions, PressStart } from './gesture.js';
@@ -52,6 +62,23 @@ function wrap(source: object): StyleTarget {
   return { style };
 }
 const isStyled = (t: object): t is StyleTarget => !!(t as Partial<StyleTarget>).style;
+
+/**
+ * Ends a run when its context is reverted. A weak reference: a run that nothing else holds can't
+ * come back, so it is left to be collected.
+ */
+function revertRun(ref: WeakRef<Playback>, owners: Map<string, unknown>): () => void {
+  return () => {
+    const run = ref.deref();
+    if (!run) return;
+    run.cancel();
+    // a finished run must not come back through reverse() or seek()
+    for (const c of [...run.channels]) {
+      if (owners.get(c) === run) owners.delete(c);
+      run.lose(c);
+    }
+  };
+}
 
 /** Writes a CSS property, or an attribute for names starting with `--attr:`. */
 function put(el: StyleTarget, name: string, value: string | null): void {
@@ -476,13 +503,15 @@ export class Noctide {
   private learn(a: Actor, prop: string): void {
     const name = prop.slice(2);
     const attr = prop.startsWith(ATTR);
+    const element = a.el as unknown as Element;
+    const missing = attr && element.getAttribute?.(name.slice(5)) === null;
     const raw: unknown = attr
-      ? ((a.el as unknown as Element).getAttribute?.(name.slice(5)) ?? 0)
+      ? (element.getAttribute?.(name.slice(5)) ?? presentation(element, name.slice(5)) ?? 0)
       : (a.source as Record<string, unknown>)[name];
     const number = typeof raw === 'string' && !raw.trim() ? NaN : Number(raw);
     const shape = !Number.isFinite(number) && typeof raw === 'string' ? toShape(raw) : null;
     if (!Number.isFinite(number) && !shape) throw new TypeError(`"${name}" has no number to animate`);
-    if (!a.original.has(prop) && raw !== 0) a.original.set(prop, String(raw));
+    if (!a.original.has(prop) && raw !== 0 && !missing) a.original.set(prop, String(raw));
     a.cache.delete(prop);
     if (shape) {
       a.units[prop] = template(shape);
@@ -1021,6 +1050,11 @@ export class Noctide {
     const timing = { duration, ...(ease !== undefined && { ease }), ...(spring && { spring }) };
     if (this.leaving.size) this.finishLeaving(read());
     const list = read();
+    const warped = list.flatMap((el) => {
+      const id = this.ids.get(el);
+      const a = id === undefined ? undefined : this.actors.get(id);
+      return a?.warp ? [{ a, warp: a.warp }] : [];
+    });
     for (const el of list) this.unwarp(el);
     const before = list.map((el) => {
       const target = el as unknown as StyleTarget;
@@ -1171,7 +1205,16 @@ export class Noctide {
       for (const { done } of exits) void run.finished.then(done);
       return run;
     };
-    return typeof change?.then === 'function' ? Promise.resolve(change).then(animate) : animate();
+    if (typeof change?.then !== 'function') return animate();
+    // a flip still in flight keeps moving during the wait, so its correction comes back until then
+    for (const { a, warp } of warped) {
+      a.warp = warp;
+      this.render(a);
+    }
+    return Promise.resolve(change).then(() => {
+      for (const el of list) this.unwarp(el);
+      return animate();
+    });
   }
 
   private unwarp(el: Element): void {
@@ -1228,6 +1271,40 @@ export class Noctide {
     }
   }
 
+  /**
+   * Moves what a pointer holds. The first move starts an instant animation, which takes the
+   * properties. While nothing else takes them, the next moves only write the values.
+   */
+  private carry(target: StyleTarget, layer: Layer): (to: Partial<Record<NativeProp, number>>) => void {
+    let last: Playback | undefined;
+    return (to) => {
+      const id = this.ids.get(target);
+      const a = id === undefined ? undefined : this.actors.get(id);
+      const moves = Object.entries(to) as [Prop, number][];
+      const held =
+        a &&
+        last?.reason === 'completed' &&
+        moves.every(
+          ([prop, v]) =>
+            Number.isFinite(v) &&
+            this.owners.get(`${id}|${prop}`) === last &&
+            // a `%` or unit part set meanwhile has to be cleared by a full animation
+            !Object.entries(a.state).some(([k, n]) => n && (k === `${prop}%` || k.startsWith(`${prop}:`))),
+        );
+      if (!held) {
+        last = this.start({ actor: target, to }, { layer }, true);
+        return;
+      }
+      this.mirrors.get(id!)?.();
+      for (const [prop, v] of moves) {
+        a.velocity[prop] = 0;
+        a.state[prop] = v;
+      }
+      this.dirty.add(a);
+      this.flush();
+    };
+  }
+
   /** Lets the pointer move `el` through its `x` and `y`. Returns the function that stops it. */
   drag(el: Element, opts: DragOptions = {}): () => void {
     if (!el) throw new Error('Invalid element (did querySelector find anything?)');
@@ -1239,7 +1316,7 @@ export class Noctide {
       el as HTMLElement,
       {
         position: () => ({ x: this.get(target, 'x'), y: this.get(target, 'y') }),
-        move: (to) => void this.start({ actor: target, to }, { layer }, true),
+        move: this.carry(target, layer),
         spring: (to, velocity, spring) => {
           // The spring starts with the speed of the pointer.
           const a = this.actors.get(this.ids.get(target)!);
@@ -1294,8 +1371,7 @@ export class Noctide {
               scale: this.get(target, 'scale'),
               rotate: this.get(target, 'rotate'),
             }),
-            move: ({ x, y, scale, rotate }) =>
-              void this.start({ actor: target, to: { x: x!, y: y!, scale: scale!, rotate: rotate! } }, { layer }, true),
+            move: this.carry(target, layer),
             glide: (to, duration) => void this.start({ actor: target, to, duration, ease: 'outExpo' }, { layer }, true),
           },
           opts,
@@ -1437,14 +1513,7 @@ export class Noctide {
       run.cancel();
       return run;
     }
-    this.scope?.stops.push(() => {
-      run.cancel();
-      // a finished run must not come back through reverse() or seek()
-      for (const c of [...run.channels]) {
-        if (this.owners.get(c) === run) this.owners.delete(c);
-        run.lose(c);
-      }
-    });
+    this.scope?.stops.push(revertRun(new WeakRef(run), this.owners));
     opts.signal?.addEventListener('abort', abort, { once: true });
     this.runs.add(run);
 

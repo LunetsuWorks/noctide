@@ -1,3 +1,4 @@
+import { presentation } from './css.js';
 import type { Noctide } from './engine.js';
 import { template, toShape } from './shape.js';
 import type { Props } from './types.js';
@@ -13,11 +14,14 @@ export function bind(noctide: Noctide, id: string, target: object, names: readon
   const shapes: Record<string, string> = {};
   const text = new Set<string>();
   const missing = new Set(element ? names.filter((name) => element.getAttribute(name) === null) : []);
+  const defaults = new Map([...missing].map((name) => [name, presentation(element!, name)]));
   for (const name of names) {
     const raw: unknown = element ? (element.getAttribute(name) ?? 0) : values[name];
     const number = typeof raw === 'string' && !raw.trim() ? NaN : Number(raw);
     if (Number.isFinite(number)) {
-      if (!missing.has(name)) initial[`--${name}`] = number;
+      // starts at the browser's default, which setProperty() below does not turn into an attribute
+      if (missing.has(name) && defaults.get(name) !== undefined) initial[`--${name}`] = Number(defaults.get(name));
+      else if (!missing.has(name)) initial[`--${name}`] = number;
       if (typeof raw === 'string' && !element) text.add(name);
       continue;
     }
@@ -32,13 +36,15 @@ export function bind(noctide: Noctide, id: string, target: object, names: readon
       // effects and props like x or opacity are CSS, not values of the target
       const name = property.slice(2);
       if (!property.startsWith('--') || !names.includes(name)) return;
-      if (element) element.setAttribute(name, value);
+      // writing the default of an attribute that was not there is the same as leaving it out
+      if (missing.has(name) && value === defaults.get(name)) element!.removeAttribute(name);
+      else if (element) element.setAttribute(name, value);
       else values[name] = text.has(name) ? value : Number(value);
     },
     getPropertyValue(property: string): string {
       const name = property.slice(2);
       if (!property.startsWith('--') || !names.includes(name)) return '';
-      return String(element ? (element.getAttribute(name) ?? '') : values[name]);
+      return String(element ? (element.getAttribute(name) ?? defaults.get(name) ?? '') : values[name]);
     },
     removeProperty(property: string) {
       const name = property.slice(2);

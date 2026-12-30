@@ -13,7 +13,7 @@ import { splitText } from '../src/split.js';
 import { typewrite } from '../src/typewriter.js';
 import { measureWarp } from '../src/warp.js';
 import { bind } from '../src/bind.js';
-import { reach, pose } from '../src/reach.js';
+import { flat, reach, pose } from '../src/reach.js';
 import { rope } from '../src/rope.js';
 
 let passed = 0;
@@ -698,5 +698,55 @@ ok(resolveEase(null as unknown as undefined)(1) === 1, 'null ease');
     throws(() => make().play({ actor: obj, from: { color: '#f00' }, to: { color: '#00f' }, ...lin })),
     'missing color',
   );
+}
+// later moves of a drag write directly, and take the element back from another animation
+{
+  const m = make();
+  const el = node();
+  m.drag(asEl(el));
+  el.send('pointerdown');
+  el.send('pointermove', { clientX: 20 });
+  el.send('pointermove', { clientX: 50 });
+  ok(el.css.translate!.startsWith('50px'), 'drag follows');
+  m.play({ actor: el, to: { x: 300 }, ...lin });
+  m.update(50);
+  el.send('pointermove', { clientX: 80 });
+  m.update(200);
+  ok(el.css.translate!.startsWith('80px'), 'drag takes over again');
+}
+// flat() can start from the pose the parts are in
+{
+  const limb = { root: { x: 0, y: 0 }, joint: { x: 50, y: 0 }, tip: { x: 100, y: 0 } };
+  const [upper] = flat(limb, { root: 40, joint: 0, reached: true }, 4, { root: 20, joint: 0 });
+  ok(upper.rotate.join() === '25,30,35,40', 'flat from a pose');
+}
+// a missing attribute starts at what the browser shows
+{
+  const g = globalThis as unknown as Record<string, unknown>;
+  const before = g.getComputedStyle;
+  g.getComputedStyle = () => ({ getPropertyValue: () => '1' });
+  const attrs: Record<string, string> = {};
+  const rect = () =>
+    Object.assign(page({}), {
+      getAttribute: (k: string) => attrs[k] ?? null,
+      setAttribute: (k: string, v: string) => void (attrs[k] = v),
+      removeAttribute: (k: string) => void delete attrs[k],
+    });
+  for (const bound of [false, true]) {
+    delete attrs['fill-opacity'];
+    const m = make();
+    const el = rect();
+    if (bound) bind(m, 'r', el, ['fill-opacity']);
+    const c = m.context(() => {
+      if (bound) m.play({ actor: 'r', to: { 'fill-opacity': 0.5 }, ...lin });
+      else m.play({ actor: el, to: { 'attr:fill-opacity': 0.5 }, ...lin });
+    });
+    m.update(50);
+    ok(attrs['fill-opacity'] === '0.75', `starts at the default, bound: ${bound}`);
+    c.revert();
+    m.update(1);
+    ok(!('fill-opacity' in attrs), 'and leaves no attribute behind');
+  }
+  g.getComputedStyle = before;
 }
 console.log(`edge: ${passed} checks passed`);

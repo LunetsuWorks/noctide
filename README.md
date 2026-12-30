@@ -208,6 +208,7 @@ It works for `x`, `y`, `z`, `rotate`, `scale`, skew, `opacity` and filters, incl
 noctide.onView(card, { actor: card, from: { opacity: 0 }, to: { opacity: 1 }, duration: 400 });
 
 // Play back when it leaves, and again when it returns ('reset' jumps to the start instead, and calls run again)
+// With 'reset', leaving before the end settles run.finished as 'skipped'
 noctide.onView(card, { actor: card, to: { x: 40 }, duration: 400 }, { leave: 'reverse' });
 
 // Tie the animation to the scroll position (axis: 'x' for horizontal)
@@ -232,7 +233,7 @@ noctide.flip(list.children, () => item.remove(), { enter: true, leave: true });
 
 While an element is scaled, its child elements and rounded corners are kept from stretching. Text placed directly in the element still stretches, so wrap it in a tag. `correct: false` turns this off.
 
-The change passed to `flip` can be asynchronous. `flip` then returns a promise of the animation, so update the DOM right before your promise resolves. In React, use `flushSync`. While it waits, the correction that keeps children from stretching is off.
+The change passed to `flip` can be asynchronous. `flip` then returns a promise of the animation, so update the DOM right before your promise resolves. In React, use `flushSync`.
 
 ```ts
 await noctide.flip(
@@ -436,7 +437,7 @@ They all come from `noctide/reach`.
 - `pose(elements, angles, options)`: a cue that animates the angles with `play`.
 - `toLocal(point, matrix)`: converts a target when a parent is scaled, turned or mirrored.
 
-- `flat(limb, result)`: use `reach` with two sibling elements (their own joint as `transform-origin`).
+- `flat(limb, result)`: use `reach` with two sibling elements (their own joint as `transform-origin`). Pass the pose they are in as a fourth argument, `flat(limb, next, 16, previous)`, to move from there.
 - `pointsFrom(markers, space)`: reads joint positions from small elements placed at the joints.
 
 `reach` and `chain` accept angle limits. `chain` keeps both ends where you put them (the first point and the target); it does not simulate gravity.

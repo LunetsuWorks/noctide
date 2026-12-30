@@ -118,6 +118,12 @@ function p3ToRgb(rgb: number[]): number[] {
   ].map(encode);
 }
 
+/** The number the browser uses for an SVG attribute that is not written, such as 1 for `fill-opacity`. */
+export function presentation(el: Element, name: string): string | undefined {
+  if (typeof getComputedStyle !== 'function' || el.nodeType !== 1) return;
+  return /^(-?(?:\d*\.)?\d+)(?:px)?$/.exec(getComputedStyle(el).getPropertyValue(name).trim())?.[1];
+}
+
 /** Hex, rgb(), hsl(), lab(), lch(), oklab(), oklch(), color(srgb ...), transparent and, in browsers, named colors. */
 export function parseColor(text: string, probe = true): number[] | null {
   const t = text.trim().toLowerCase();
