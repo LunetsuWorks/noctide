@@ -4,10 +4,6 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
-    inputs:
-      tag:
-        description: Existing tag, such as v0.17.3
-        required: true
 
 permissions:
   contents: write
@@ -15,29 +11,29 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-24.04
-    env:
-      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ inputs.tag || github.ref_name }}
           fetch-depth: 0
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-      - name: Build the package
-        run: |
-          npm ci
-          npx tsc
-          npm pack
-      - name: Create the release from the changelog
+      - name: Create the missing releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git show origin/main:CHANGELOG.md | awk -v version="${TAG#v}" '/^## / { found = ($2 == version); next } found' > notes.md
-          grep -q '[^[:space:]]' notes.md || { echo "No changelog entry for $TAG"; exit 1; }
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" noctide-*.tgz --clobber
-          else
-            gh release create "$TAG" noctide-*.tgz --verify-tag --title "$TAG" --notes-file notes.md
-          fi
+          newest=$(git tag --list 'v*' --sort=v:refname | tail -n 1)
+          for tag in $(git tag --list 'v*' --sort=v:refname); do
+            gh release view "$tag" > /dev/null 2>&1 && continue
+            git show origin/main:CHANGELOG.md | awk -v version="${tag#v}" '/^## / { found = ($2 == version); next } found' > notes.md
+            grep -q '[^[:space:]]' notes.md || continue
+            file=$(npm pack "noctide@${tag#v}" --silent 2> /dev/null) || file=''
+            # a tag that was just pushed is not on npm yet
+            if [ -z "$file" ] && [ "$tag" = "$GITHUB_REF_NAME" ]; then
+              npm ci && npx tsc
+              file=$(npm pack --silent)
+            fi
+            latest=false
+            [ "$tag" = "$newest" ] && latest=true
+            gh release create "$tag" $file --verify-tag --title "$tag" --notes-file notes.md --latest=$latest
+          done
