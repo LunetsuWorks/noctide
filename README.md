@@ -145,7 +145,7 @@ noctide.play({ actor: camera, to: { zoom: 2 } });
 noctide.play({ actor: circle, to: { 'attr:r': 40 } });
 ```
 
-Call `removeActor(camera)` when you discard an object.
+Call `removeActor(camera)` when you discard an object. An element has one actor name, so call `removeActor()` before giving it another.
 
 To draw an SVG line, give the `<path>` the attribute `pathLength="1"` and the style `stroke-dasharray: 1`:
 
