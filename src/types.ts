@@ -100,6 +100,7 @@ export interface Looping {
   /** Extra times the group plays. `Infinity` (or -1, for JSON) never ends. */
   repeat?: number;
   /** Every other time, the group plays backwards. */
+  repeatDelay?: number;
   yoyo?: boolean;
 }
 
@@ -119,6 +120,8 @@ export type Cue = Timing &
         delay?: PerTarget<number>;
         /** Extra times it plays. `Infinity` (or -1, for JSON) never ends. */
         repeat?: number;
+        /** Pause between one time and the next. */
+        repeatDelay?: number;
         yoyo?: boolean;
         /** Replaces duration/ease. */
         spring?: true | SpringConfig;
@@ -129,6 +132,23 @@ export type Cue = Timing &
       }
     | ({ seq: Cue[] } & Looping)
     | ({ par: Cue[] } & Looping)
+    /** Only `from`: plays from these values to the ones the target has now. */
+    | {
+        actor: Targets;
+        from: From;
+        to?: undefined;
+        duration?: number;
+        ease?: Ease;
+        delay?: PerTarget<number>;
+        repeat?: number;
+        repeatDelay?: number;
+        yoyo?: boolean;
+        spring?: true | SpringConfig;
+        times?: undefined;
+        eases?: undefined;
+        add?: undefined;
+        modifier?: (value: number) => number;
+      }
     | { wait: number }
     | { call: string | ((context: { skipping: boolean }) => void); arg?: unknown; onSkip?: 'run' | 'omit' }
     | { fx: string; actor: Targets; id?: string; duration?: number; params?: FxParams }
@@ -145,6 +165,8 @@ export interface Snapshot {
   units?: Record<string, Record<string, string>>;
   /** Sizes left to the layout (`auto`). */
   auto?: Record<string, string[]>;
+  /** Values such as `visibility: hidden`, set without animating. */
+  text?: Record<string, Record<string, string>>;
   fx: { actor: string; id: string; name: string; params: FxParams; layer?: Layer }[];
 }
 

@@ -25,7 +25,7 @@ export function valuesFor<T extends Animate>(cue: T, index: number, count: numbe
     Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Array.isArray(v) ? v.map(one) : one(v)]));
   return {
     ...cue,
-    to: all(cue.to),
+    to: all(cue.to ?? {}),
     ...(cue.from && { from: all(cue.from) }),
     ...(cue.delay !== undefined && { delay: one(cue.delay) }),
   } as T;

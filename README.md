@@ -53,7 +53,7 @@ noctide.play({
 });
 ```
 
-Each animation accepts `from`, `duration`, `delay`, `ease`, `repeat`, `yoyo` and `spring`. Use `at` and `label` to position a step inside a group (`at: 'intro+200'`, `at: '<'`, `at: '>-100'`).
+Each animation accepts `from`, `duration`, `delay`, `ease`, `repeat`, `repeatDelay`, `yoyo` and `spring`. Give only `from` to play from those values to the current ones. Use `at` and `label` to position a step inside a group (`at: 'intro+200'`, `at: '<'`, `at: '>-100'`).
 
 `actor` can also be a list, such as `[a, b, c]` or a `NodeList`. It can be a CSS selector that starts with `.`, `#` or `[`, such as `'.card'`; other strings are names registered with `actor()`. A value or `delay` can be a function of each target's position:
 
@@ -61,7 +61,7 @@ Each animation accepts `from`, `duration`, `delay`, `ease`, `repeat`, `yoyo` and
 noctide.play({ actor: dots, to: { y: (i) => i * 20 }, delay: (i) => i * 50 });
 ```
 
-`ease` takes a name (including `outElastic` and `outBounce`), a cubic-bezier array, `{ steps: 8 }` or your own function from 0 to 1. With keyframes, `times` says when each one is reached and `eases` gives each stretch its curve:
+`ease` takes a name (`Quad`, `Cubic`, `Quart`, `Quint`, `Circ`, `Sine`, `Expo`, `Back`, `Bounce` and `Elastic`, such as `outQuint`), a cubic-bezier array, `{ steps: 8 }` or your own function from 0 to 1. With keyframes, `times` says when each one is reached and `eases` gives each stretch its curve:
 
 ```ts
 noctide.play({ actor: ball, to: { y: [200, 120] }, times: [0.6, 1], eases: ['inQuad', 'outQuad'], duration: 800 });
@@ -144,6 +144,10 @@ const camera = { zoom: 1 };
 noctide.play({ actor: camera, to: { zoom: 2 } });
 noctide.play({ actor: circle, to: { 'attr:r': 40 } });
 ```
+
+A step with no `duration` can also set text, such as `{ visibility: 'hidden' }` or `{ transformOrigin: 'center top' }`. It is not undone by `reverse()`.
+
+`noctide.clear(element)` removes what Noctide wrote and gives back the styles it had. Use it before changing the style yourself.
 
 Call `removeActor(camera)` when you discard an object. An element has one actor name, so call `removeActor()` before giving it another.
 

@@ -111,6 +111,33 @@ async function main() {
       m.update(16);
       ok(near(box.getBoundingClientRect().left, 60), box.style.translate);
     },
+    'text value set in a sequence'() {
+      const m = make();
+      const box = el('width:10px');
+      m.play({
+        seq: [
+          { actor: box, to: { border: '4px solid transparent' } },
+          { actor: box, to: { borderColor: '#ff0000' }, ...lin },
+        ],
+      });
+      m.update(50);
+      ok(getComputedStyle(box).borderTopColor === 'rgba(255, 0, 0, 0.5)', getComputedStyle(box).borderTopColor);
+    },
+    'clear() gives the styles back'() {
+      const m = make();
+      const box = el('opacity:0.8');
+      m.play({ actor: box, to: { x: 50, opacity: 0.2 }, ...lin });
+      m.update(50);
+      m.clear(box);
+      ok(box.style.opacity === '0.8' && !box.style.translate, box.getAttribute('style'));
+    },
+    'only from'() {
+      const m = make();
+      const box = el('width:100px');
+      m.play({ actor: box, from: { width: '20px' }, ...lin });
+      m.update(100);
+      ok(box.offsetWidth === 100, box.style.width);
+    },
     'pinch scales'() {
       const m = make();
       const box = el('width:100px;height:100px');

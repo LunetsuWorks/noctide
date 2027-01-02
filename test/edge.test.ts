@@ -749,4 +749,41 @@ ok(resolveEase(null as unknown as undefined)(1) === 1, 'null ease');
   }
   g.getComputedStyle = before;
 }
+// a step with no duration sets text
+{
+  const m = make();
+  const el = page({});
+  m.play({
+    seq: [{ actor: el, to: { visibility: 'hidden' } }, { wait: 100 }, { actor: el, to: { visibility: 'visible' } }],
+  });
+  ok(el.css.visibility === 'hidden', 'text at the start');
+  m.update(150);
+  ok(el.css.visibility === 'visible', 'text later');
+}
+// clear() gives the styles back and forgets the values
+{
+  const m = make();
+  const el = page({ opacity: '0.8' });
+  m.play({ actor: el, to: { x: 50, opacity: 0.2 }, ...lin });
+  m.update(50);
+  m.clear(el);
+  m.update(100);
+  ok(el.css.opacity === '0.8' && !el.css.translate, 'cleared');
+  ok(m.get(el, 'x') === 0, 'values forgotten');
+}
+// only from: plays to what the target has
+{
+  const m = make();
+  const el = fake();
+  m.play({ actor: el, from: { x: 100 }, ...lin });
+  m.update(50);
+  ok(el.css.translate!.startsWith('50px'), 'from only');
+}
+{
+  const m = make();
+  const el = fake();
+  m.play({ actor: el, from: { x: 0 }, to: { x: 100 }, repeat: 1, repeatDelay: 100, ...lin });
+  const seen = [150, 100].map((dt) => (m.update(dt), parseFloat(el.css.translate!)));
+  ok(seen.join() === '100,50', 'pause between repeats');
+}
 console.log(`edge: ${passed} checks passed`);

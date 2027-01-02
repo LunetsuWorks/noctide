@@ -46,7 +46,8 @@ const make = () =>
   new Noctide({ autoStart: false, reducedMotion: false }).defineFx('float', float).defineFx('shake', shake);
 // Minimal CSS.supports stub for Node.
 (globalThis as unknown as { CSS: unknown }).CSS = {
-  supports: (n: string) => ['width', 'height', 'background-color', 'line-height'].includes(n),
+  supports: (n: string, value?: string) =>
+    value !== 'bogus' && ['width', 'height', 'background-color', 'line-height'].includes(n),
 };
 
 async function main() {

@@ -2,10 +2,12 @@ import { resolveEase } from './ease.js';
 import { spring, type SpringConfig } from './spring.js';
 import { Run } from './run.js';
 import type { Cue, Layer, Prop, Props, FxParams, Target, Targets } from './types.js';
-import { checkProp, isLength, isOffset, knownUnit, parseValue, toKebab, type Parsed } from './css.js';
+import { checkProp, isValue, isLength, isOffset, knownUnit, parseValue, toKebab, type Parsed } from './css.js';
 import { DEFAULTS } from './types.js';
 import { valuesFor } from './values.js';
 import { sameShape, template, toShape, type Shape } from './shape.js';
+
+type Repeats = { repeat?: number; yoyo?: boolean; repeatDelay?: number };
 
 export interface Segment {
   kind: 'seg';
@@ -95,7 +97,8 @@ const final = (s: Track) => (s.mirror ? s.path[0]! : s.end);
 export type Event =
   | { kind: 'call'; at: number; name: Call; arg: unknown; onSkip: 'run' | 'omit'; loop?: Loop }
   | { kind: 'fx'; at: number; actor: string; id: string; name: string; dur?: number; params: FxParams; loop?: Loop }
-  | { kind: 'stopFx'; at: number; actor: string; id: string; loop?: Loop };
+  | { kind: 'stopFx'; at: number; actor: string; id: string; loop?: Loop }
+  | { kind: 'text'; at: number; actor: string; prop: string; value: string; loop?: Loop };
 export type Item = Segment | Event | Watch;
 
 export interface Plan {
@@ -110,6 +113,8 @@ export interface Catalog {
   expand(targets: Targets): Target[];
   hasFx(name: string): boolean;
   hasCommand(name: string): boolean;
+  /** The value a target has now. */
+  current(actor: string, prop: string): number | string;
   /** A variable whose current value has a unit. */
   hasUnit(actor: string, prop: string): boolean;
   /** Builds a scene registered with defineCue(). */
@@ -177,8 +182,9 @@ export function compile(cue: Cue, cat: Catalog, pxOnly = false): Plan {
   };
 
   /** Copies of everything a group added, one set for each extra time. */
-  const again = (c: { repeat?: number; yoyo?: boolean }, first: number, at: number, end: number): number => {
-    if (forever(c.repeat)) return loop(first, at, end, !!c.yoyo);
+  const again = (c: Repeats, first: number, at: number, end: number): number => {
+    const gap = time(c.repeatDelay ?? 0, 'repeatDelay');
+    if (forever(c.repeat)) return loop(first, at, end, !!c.yoyo, gap);
     const repeat = c.repeat ?? 0;
     if (!Number.isInteger(repeat) || repeat < 0) throw new Error(`Invalid repeat: ${repeat}`);
     if (repeat && end === Infinity) throw new Error('A group with an infinite step cannot repeat');
@@ -191,23 +197,23 @@ export function compile(cue: Cue, cat: Catalog, pxOnly = false): Plan {
         const size =
           it.kind === 'seg' ? span(it) : it.kind === 'update' ? it.dur : it.kind === 'fx' ? (it.dur ?? 0) : 0;
         const offset = back ? length - (it.at - at) - size : it.at - at;
-        const copy: Item = { ...it, at: at + k * length + offset };
+        const copy: Item = { ...it, at: at + k * (length + gap) + offset };
         if (copy.kind === 'seg') copy.of = (it as Segment).of ?? (it as Segment);
         if (copy.kind === 'seg' || copy.kind === 'update') copy.mirror = back !== !!copy.mirror;
         items.push(copy);
       }
     }
-    return end + length * repeat;
+    return end + (length + gap) * repeat;
   };
 
   /** Turns everything added since `first` into a stretch that never ends. */
-  const loop = (first: number, at: number, end: number, yoyo: boolean): number => {
+  const loop = (first: number, at: number, end: number, yoyo: boolean, gap = 0): number => {
     if (end === Infinity || items.slice(first).some((it) => it.loop)) {
       throw new Error('An infinite repeat cannot contain another one');
     }
     // there and back is one pass
-    if (yoyo) end = again({ repeat: 1, yoyo }, first, at, end);
-    const length = end - at;
+    if (yoyo) end = again({ repeat: 1, yoyo, repeatDelay: gap }, first, at, end);
+    const length = end - at + gap;
     if (!(length > 0)) throw new Error('An infinite repeat needs a duration');
     const stretch = { at, length };
     for (const it of items.slice(first)) it.loop = stretch;
@@ -228,11 +234,13 @@ export function compile(cue: Cue, cat: Catalog, pxOnly = false): Plan {
 
   let depth = 0;
   const walk = (c: Cue, at: number): number => {
+    // only from: the end is whatever the target has now
+    if ('actor' in c && 'from' in c && c.from && !('to' in c && c.to)) c = { ...c, to: {} } as Cue;
     let start = at;
     let own: Extract<Cue, { to: unknown }>[] | undefined;
     if ('to' in c) {
       const count = expand(c.actor).length;
-      own = Array.from({ length: count }, (_, i) => valuesFor(c, i, count));
+      own = Array.from({ length: count }, (_, i) => valuesFor(c as Extract<Cue, { to: unknown }>, i, count));
       const delays = own.map((v) => time((v.delay as number | undefined) ?? 0, 'delay'));
       if (delays.length) start = at + Math.min(...delays);
     }
@@ -284,11 +292,17 @@ export function compile(cue: Cue, cat: Catalog, pxOnly = false): Plan {
       return at + (dur ?? 0);
     }
     const targets = expand(c.actor);
-    let end = at;
+    // with a pause in between, the step is compiled once and repeated as a group
+    const paused = !!c.repeatDelay && !!c.repeat;
+    const first = items.length;
+    let end = at,
+      begin = Infinity;
     targets.forEach((target, i) => {
-      end = Math.max(end, animate(own![i]!, target, at));
+      const one = paused ? { ...own![i]!, repeat: 0, yoyo: false } : own![i]!;
+      begin = Math.min(begin, at + ((one.delay as number | undefined) ?? 0));
+      end = Math.max(end, animate(one, target, at));
     });
-    return end;
+    return paused && targets.length ? again(c, first, begin, end) : end;
   };
 
   const animate = (c: Extract<Cue, { to: unknown }>, target: Target, at: number): number => {
@@ -322,6 +336,10 @@ export function compile(cue: Cue, cat: Catalog, pxOnly = false): Plan {
         .filter(([, v]) => v !== undefined)
         .map(([k, v]) => [norm(k), v] as const),
     );
+    const current = !Object.keys(c.to).length;
+    const to: Record<string, unknown> = current
+      ? Object.fromEntries([...fromMap.keys()].map((name) => [name, cat.current(id, name)]))
+      : c.to;
     const known = new Set<string>();
     const seg = (
       prop: Prop,
@@ -384,7 +402,7 @@ export function compile(cue: Cue, cat: Catalog, pxOnly = false): Plan {
         });
       });
     };
-    for (const [key, raw] of Object.entries(c.to)) {
+    for (const [key, raw] of Object.entries(to)) {
       if (raw === undefined) continue;
       const name = norm(key);
       known.add(name);
@@ -429,6 +447,20 @@ export function compile(cue: Cue, cat: Catalog, pxOnly = false): Plan {
       }
       const bad = name.startsWith('--') ? null : checkProp(name);
       if (bad) throw new Error(`${bad}: "${key}"`);
+      // a step with no duration just sets the text, so there is nothing to read or to mix
+      const last = values[values.length - 1];
+      if (
+        !dur &&
+        !sp &&
+        !relative &&
+        from === undefined &&
+        typeof last === 'string' &&
+        !parseValue(last) &&
+        isValue(name, last)
+      ) {
+        items.push({ kind: 'text', at: start, actor: id, prop: name, value: last });
+        continue;
+      }
       const parsed = values.map(parseValue);
       const first = parsed[0];
       const f = from === undefined ? undefined : parseValue(from);
@@ -556,6 +588,8 @@ export interface Host {
   seed(actor: string, prop: Prop, css?: SeedInfo): string | undefined;
   write(actor: string, prop: Prop, v: number, velocity?: number, add?: string): void;
   velocity(actor: string, prop: Prop): number;
+  /** Writes a value that is not animated. */
+  text(actor: string, prop: string, value: string): void;
   call(name: Call, arg: unknown, skipping: boolean): void;
   startFx(actor: string, id: string, name: string, params: FxParams, dur?: number): void;
   stopFx(actor: string, id: string): void;
@@ -661,6 +695,8 @@ export class Playback extends Run {
   prime(): void {
     const built = new Map<Segment, Track>();
     for (const it of this.plan.items) {
+      // set before the steps that follow read their start values
+      if (it.kind === 'text' && it.at === 0) this.host.text(it.actor, it.prop, it.value);
       if (it.kind !== 'seg') continue;
       const list = this.tracks.get(it.channel) ?? [];
       const prev = list[list.length - 1];
@@ -740,6 +776,8 @@ export class Playback extends Run {
       this.apply(now);
       if (it.kind === 'call') {
         if (!this.skipping || it.onSkip === 'run') this.host.call(it.name, it.arg, this.skipping);
+      } else if (it.kind === 'text') {
+        this.host.text(it.actor, it.prop, it.value);
       } else if (it.kind === 'stopFx') {
         this.host.stopFx(it.actor, it.id);
       } else if (!(this.skipping && it.dur !== undefined)) {
@@ -935,7 +973,7 @@ export class Playback extends Run {
   /** Writes where this playback will end up, for snapshots. */
   settle(
     put: (actor: string, prop: Prop, v: number, unit?: string, auto?: boolean) => void,
-    fx: (e: Extract<Event, { kind: 'fx' | 'stopFx' }>) => void,
+    fx: (e: Extract<Event, { kind: 'fx' | 'stopFx' | 'text' }>) => void,
   ): void {
     for (const c of this.channels) {
       const list = this.tracks.get(c)!;

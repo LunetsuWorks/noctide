@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.18.0 - 2026-12-31
+
+### Added
+
+- `clear()` removes what was written on a target and forgets its values.
+- Steps with no duration set text values, such as `visibility` or `transformOrigin`.
+- A step with only `from` plays to the current values.
+- `repeatDelay` on animations and groups.
+- `Quint` and `Circ` easings.
+
 ## 0.17.3 - 2026-12-30
 
 ### Added

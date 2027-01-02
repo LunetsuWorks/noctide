@@ -210,6 +210,11 @@ export function checkProp(name: string): string | null {
   return null;
 }
 
+/** Whether the browser takes this text for the property. Variables take any. */
+export const isValue = (name: string, value: string): boolean =>
+  name.startsWith('--') ||
+  (typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports(name, value));
+
 function computed(el: StyleTarget, name: string): string | undefined {
   if (typeof getComputedStyle !== 'function' || (el as { nodeType?: number }).nodeType !== 1) return undefined;
   return getComputedStyle(el as unknown as Element)

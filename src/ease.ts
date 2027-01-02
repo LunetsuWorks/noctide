@@ -4,6 +4,8 @@ const inOut = (f: (t: number) => number) => (t: number) => (t < 0.5 ? f(t * 2) /
 const quad = (t: number) => t * t;
 const cubic = (t: number) => t * t * t;
 const quart = (t: number) => t * t * t * t;
+const quint = (t: number) => t * t * t * t * t;
+const circ = (t: number) => 1 - Math.sqrt(1 - t * t);
 const sine = (t: number) => 1 - Math.cos((t * Math.PI) / 2);
 const expo = (t: number) => (t === 0 ? 0 : 2 ** (10 * t - 10));
 const back = (t: number) => t * t * (2.70158 * t - 1.70158);
@@ -31,6 +33,12 @@ export const EASES = {
   inQuart: quart,
   outQuart: out(quart),
   inOutQuart: inOut(quart),
+  inQuint: quint,
+  outQuint: out(quint),
+  inOutQuint: inOut(quint),
+  inCirc: circ,
+  outCirc: out(circ),
+  inOutCirc: inOut(circ),
   inSine: sine,
   outSine: out(sine),
   inOutSine: inOut(sine),

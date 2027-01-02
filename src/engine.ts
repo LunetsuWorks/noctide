@@ -111,6 +111,8 @@ interface Actor {
   seeded: Set<string>;
   /** Sizes that ended on `auto`. */
   auto?: Set<string>;
+  /** Values set without animating. */
+  text?: Map<string, string>;
   units: Record<string, string>;
   anon: boolean;
   /** The plain object behind `el`. */
@@ -823,7 +825,64 @@ export class Noctide {
     });
   }
 
+  /** Writes a value such as visibility: hidden, which has nothing to mix. */
+  private setText(id: string, prop: string, value: string): void {
+    const a = this.actors.get(id);
+    if (!a) return;
+    if (a.source) {
+      const fields = a.source as Record<string, unknown>;
+      if (prop in fields) fields[prop] = value;
+      else this.onError(new Error(`"${prop}" is not a field of ${id}`), `css:${prop}`);
+      return;
+    }
+    if (!a.el) return;
+    if (!prop.startsWith('--') && typeof CSS !== 'undefined' && CSS.supports && !CSS.supports(prop, value)) {
+      this.onError(new Error(`"${value}" is not a value of ${prop}`), `css:${prop}`);
+      return;
+    }
+    for (const key of Object.keys(a.state)) {
+      if (key === prop || key.startsWith(`${prop}~`) || key.startsWith(`${prop}#`)) delete a.state[key as Prop];
+    }
+    if (!a.original.has(prop))
+      a.original.set(prop, (a.el as unknown as HTMLElement).style.getPropertyValue?.(prop) ?? '');
+    a.cache.set(prop, value);
+    (a.text ??= new Map()).set(prop, value);
+    put(a.el, prop, value);
+  }
+
+  /**
+   * Removes what Noctide wrote on a target, gives back the styles it had and forgets its values.
+   * Use it before changing the style yourself. Drag and other gestures stay attached.
+   */
+  clear(target: Target): void {
+    if (isSelector(target) && !this.actors.has(target)) {
+      for (const el of select(target) ?? []) this.clear(el);
+      return;
+    }
+    const id = typeof target === 'string' ? target : this.ids.get(target);
+    const a = id === undefined ? undefined : this.actors.get(id);
+    if (!a) return;
+    this.mirrors.get(id!)?.();
+    for (const run of this.runs) {
+      if (!(run instanceof Playback)) continue;
+      for (const c of [...run.channels]) if (c.startsWith(`${id}|`)) run.lose(c);
+    }
+    for (const c of [...this.owners.keys()]) if (c.startsWith(`${id}|`)) this.owners.delete(c);
+    if (a.el && !a.source) for (const key of a.cache.keys()) put(a.el, key, a.original.get(key) || null);
+    a.cache.clear();
+    a.original.clear();
+    a.seeded.clear();
+    a.added.clear();
+    a.fx.clear();
+    a.state = {};
+    a.units = {};
+    a.velocity = {};
+    a.warp = a.counter = a.auto = a.text = undefined;
+    this.dirty.delete(a);
+  }
+
   private putBack(a: Actor, saved: Saved): void {
+    for (const prop of a.text?.keys() ?? []) if (!saved.css.has(prop)) a.text!.delete(prop);
     // a flip half way leaves a correction on the children and corners
     if (a.warp) this.stretch(a, 1, 1);
     a.warp = undefined;
@@ -1452,6 +1511,19 @@ export class Noctide {
           if (a?.source || (fresh && !isStyled(fresh))) return EVERY;
           return (a?.el as Bound | null | undefined)?.bound;
         },
+        current: (id, prop) => {
+          const a = this.actors.get(id);
+          if (a) {
+            if (Object.hasOwn(DEFAULTS, prop) || prop.startsWith('--')) return this.get(id, prop as NativeProp);
+            if (a.el) return a.cache.get(prop) ?? readText(a.el, prop) ?? '';
+          }
+          // a target seen for the first time: the style it has, or the default of the property
+          const el = lookup(id) as StyleTarget | undefined;
+          const text = el ? readText(el, prop) : undefined;
+          if (!Object.hasOwn(DEFAULTS, prop)) return text ?? '';
+          const own = prop === 'opacity' ? parseFloat(text ?? '') : NaN;
+          return Number.isFinite(own) ? own : DEFAULTS[prop as keyof typeof DEFAULTS];
+        },
         hasUnit: (id, prop) => {
           const a = this.actors.get(id);
           if (a?.state[prop as Prop] !== undefined) return !!a.units[prop];
@@ -1685,11 +1757,17 @@ export class Noctide {
     const actors: Record<string, Props> = {};
     const units: Record<string, Record<string, string>> = {};
     const auto = new Map<string, Set<string>>();
+    const text: Record<string, Record<string, string>> = {};
     const fx = new Map<string, Snapshot['fx'][number]>();
     for (const [id, a] of this.actors) {
       if (a.anon) continue;
       const sizes = [...(a.auto ?? [])].filter((p) => a.state[p as Prop] === undefined);
       auto.set(id, new Set(sizes));
+      // a value set without animating, unless an animation has taken the property since
+      const set = [...(a.text ?? [])].filter(
+        ([p]) => !Object.keys(a.state).some((k) => k === p || k.startsWith(`${p}~`) || k.startsWith(`${p}#`)),
+      );
+      if (set.length) text[id] = Object.fromEntries(set);
       actors[id] = Object.fromEntries(Object.entries(a.state).filter(([k, v]) => v !== 0 || !isOffset(k)));
       if (Object.keys(a.units).length) units[id] = { ...a.units };
       for (const f of a.fx.values()) {
@@ -1715,6 +1793,11 @@ export class Noctide {
         },
         (e) => {
           if (!actors[e.actor]) return;
+          if (e.kind === 'text') {
+            (text[e.actor] ??= {})[e.prop] = e.value;
+            delete actors[e.actor]![e.prop as Prop];
+            return;
+          }
           const key = `${e.actor}|${e.id}`;
           if (e.kind === 'stopFx' || e.dur !== undefined) fx.delete(key);
           else fx.set(key, { actor: e.actor, id: e.id, name: e.name, params: { ...e.params }, layer: r.layer });
@@ -1728,6 +1811,7 @@ export class Noctide {
       fx: [...fx.values()],
       ...(Object.keys(units).length ? { units } : {}),
       ...(Object.keys(sizes).length ? { auto: sizes } : {}),
+      ...(Object.keys(text).length ? { text } : {}),
     };
   }
 
@@ -1746,6 +1830,8 @@ export class Noctide {
       a.state = { ...a.initial, ...snap.actors[id] };
       if (a.el) for (const key of a.cache.keys()) put(a.el, key, a.original.get(key) || null);
       a.cache.clear();
+      a.text = undefined;
+      for (const [prop, value] of Object.entries(snap.text?.[id] ?? {})) this.setText(id, prop, value);
       a.auto = new Set(snap.auto?.[id]);
       for (const prop of a.auto) {
         delete a.state[prop as Prop];
@@ -1840,6 +1926,7 @@ export class Noctide {
           engine.onError(err, typeof name === 'string' ? name : 'callback');
         }
       },
+      text: (id, prop, value) => this.setText(id, prop, value),
       startFx: (id, fxId, name, params, dur) => {
         const a = engine.actors.get(id);
         if (a) {
